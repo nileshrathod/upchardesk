@@ -218,3 +218,142 @@ export function getTodayIsoLocal(): string {
   const dd = String(now.getDate()).padStart(2, '0');
   return `${yyyy}-${mm}-${dd}`;
 }
+
+export interface LastVisitSummary {
+  hasVisited: boolean;
+  isoDate: string;
+  totalDays: number;
+  totalMonths: number;
+  remainingDays: number;
+  elapsedLabel: string;
+  caseType: 'new_patient' | 'follow_up' | 'new_case_due';
+  caseLabel: string;
+}
+
+/**
+ * Calculates calendar-accurate elapsed time since a patient's last visit ("YYYY-MM-DD")
+ * and classifies whether a Follow-Up or a New Case (6+ months elapsed) applies.
+ */
+export function getLastVisitSummary(
+  lastVisitedIso?: string | null,
+  referenceDate = new Date(),
+  newCaseMonthsThreshold = 6
+): LastVisitSummary {
+  const iso = extractIsoDatePart(lastVisitedIso);
+  if (!iso) {
+    return {
+      hasVisited: false,
+      isoDate: '',
+      totalDays: -1,
+      totalMonths: -1,
+      remainingDays: 0,
+      elapsedLabel: 'No visits yet',
+      caseType: 'new_patient',
+      caseLabel: 'New Case',
+    };
+  }
+
+  const [y, m, d] = iso.split('-').map(Number);
+  if (!isValidCalendarDate(y, m, d)) {
+    return {
+      hasVisited: false,
+      isoDate: '',
+      totalDays: -1,
+      totalMonths: -1,
+      remainingDays: 0,
+      elapsedLabel: 'No visits yet',
+      caseType: 'new_patient',
+      caseLabel: 'New Case',
+    };
+  }
+
+  const refYear = referenceDate.getFullYear();
+  const refMonth = referenceDate.getMonth() + 1;
+  const refDay = referenceDate.getDate();
+
+  const utcStart = Date.UTC(y, m - 1, d);
+  const utcRef = Date.UTC(refYear, refMonth - 1, refDay);
+  const totalDays = Math.floor((utcRef - utcStart) / 86_400_000);
+
+  if (totalDays < 0) {
+    return {
+      hasVisited: true,
+      isoDate: iso,
+      totalDays,
+      totalMonths: 0,
+      remainingDays: 0,
+      elapsedLabel: 'Upcoming',
+      caseType: 'follow_up',
+      caseLabel: 'Follow-Up',
+    };
+  }
+
+  if (totalDays === 0) {
+    return {
+      hasVisited: true,
+      isoDate: iso,
+      totalDays: 0,
+      totalMonths: 0,
+      remainingDays: 0,
+      elapsedLabel: 'Today',
+      caseType: 'follow_up',
+      caseLabel: 'Follow-Up',
+    };
+  }
+
+  if (totalDays === 1) {
+    return {
+      hasVisited: true,
+      isoDate: iso,
+      totalDays: 1,
+      totalMonths: 0,
+      remainingDays: 1,
+      elapsedLabel: 'Yesterday',
+      caseType: 'follow_up',
+      caseLabel: 'Follow-Up',
+    };
+  }
+
+  let years = refYear - y;
+  let months = refMonth - m;
+  let days = refDay - d;
+
+  if (days < 0) {
+    months -= 1;
+    const prevMonthDays = new Date(refYear, refMonth - 1, 0).getDate();
+    days += prevMonthDays;
+  }
+  if (months < 0) {
+    years -= 1;
+    months += 12;
+  }
+
+  const totalMonths = Math.max(0, years * 12 + months);
+  let elapsedLabel: string;
+  if (totalMonths === 0) {
+    elapsedLabel = `${days} day${days === 1 ? '' : 's'} ago`;
+  } else if (years === 0) {
+    elapsedLabel =
+      days > 0
+        ? `${months} month${months === 1 ? '' : 's'} ${days} day${days === 1 ? '' : 's'} ago`
+        : `${months} month${months === 1 ? '' : 's'} ago`;
+  } else {
+    elapsedLabel =
+      months > 0
+        ? `${years} yr${years === 1 ? '' : 's'} ${months} month${months === 1 ? '' : 's'} ago`
+        : `${years} yr${years === 1 ? '' : 's'} ago`;
+  }
+
+  const isNewCaseDue = totalMonths >= newCaseMonthsThreshold;
+  return {
+    hasVisited: true,
+    isoDate: iso,
+    totalDays,
+    totalMonths,
+    remainingDays: days,
+    elapsedLabel,
+    caseType: isNewCaseDue ? 'new_case_due' : 'follow_up',
+    caseLabel: isNewCaseDue ? `New Case (${newCaseMonthsThreshold}+ mos)` : 'Follow-Up',
+  };
+}
+

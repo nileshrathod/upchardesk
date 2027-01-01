@@ -39,6 +39,7 @@ import { formatTime12h, formatTimeRange12h } from '../lib/time.ts';
 import {
   calculateAgeLabel,
   formatDate,
+  getLastVisitSummary,
   getTodayIsoLocal,
   normalizeDateFormat,
 } from '../lib/date.ts';
@@ -321,7 +322,9 @@ export const ClinicWorkspace: React.FC<Props> = ({
   }, [section, dashView, checkedFrom, checkedTo, checkedAllTime, checkedDoctorId, checkedStatus]);
 
   useEffect(() => {
-    if (section === 'appointments') {
+    if (section === 'patients') {
+      loadPatients();
+    } else if (section === 'appointments') {
       loadAppointments();
       loadDashboard();
       loadPatients();
@@ -1678,6 +1681,76 @@ export const ClinicWorkspace: React.FC<Props> = ({
                         },
                       },
                       {
+                        key: 'last_visited',
+                        header: 'Last Visited',
+                        sortValue: (p) => p.last_visited_date || '',
+                        exportValue: (p) => {
+                          const summary = getLastVisitSummary(p.last_visited_date);
+                          if (!summary.hasVisited) return 'No visits yet';
+                          const formatted = formatDate(summary.isoDate, dateFormat);
+                          const visits = Number(p.total_visits ?? 0);
+                          return `${formatted} (${summary.elapsedLabel}${visits > 0 ? `, ${visits} visit${visits === 1 ? '' : 's'}` : ''})`;
+                        },
+                        render: (p) => {
+                          const summary = getLastVisitSummary(p.last_visited_date);
+                          const visits = Number(p.total_visits ?? 0);
+                          if (!summary.hasVisited) {
+                            return (
+                              <div className="text-xs">
+                                <p className="text-slate-400">No visits yet</p>
+                                {p.registered_at && (
+                                  <p className="text-[11px] font-mono-num text-slate-400">
+                                    Reg: {formatDate(p.registered_at, dateFormat)}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          }
+                          return (
+                            <div className="text-xs">
+                              <p className="font-mono-num font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                                {formatDate(summary.isoDate, dateFormat)}
+                                {visits > 0 && (
+                                  <span className="ml-1.5 text-[11px] font-normal text-slate-500">
+                                    ({visits} visit{visits === 1 ? '' : 's'})
+                                  </span>
+                                )}
+                              </p>
+                              <p
+                                className={`text-[11px] whitespace-nowrap ${
+                                  summary.caseType === 'new_case_due'
+                                    ? 'text-amber-700 dark:text-amber-400 font-medium'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {summary.elapsedLabel}
+                              </p>
+                            </div>
+                          );
+                        },
+                      },
+                      {
+                        key: 'case_status',
+                        header: 'Case Status',
+                        exportValue: (p) => getLastVisitSummary(p.last_visited_date).caseLabel,
+                        render: (p) => {
+                          const summary = getLastVisitSummary(p.last_visited_date);
+                          const badgeClass =
+                            summary.caseType === 'new_case_due'
+                              ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
+                              : summary.caseType === 'follow_up'
+                                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                : 'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700';
+                          return (
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-semibold whitespace-nowrap ${badgeClass}`}
+                            >
+                              {summary.caseLabel}
+                            </span>
+                          );
+                        },
+                      },
+                      {
                         key: 'preferred_language',
                         header: 'Language',
                         exportValue: (p) => (p.preferred_language === 'gu' ? 'ગુજરાતી' : 'English'),
@@ -1994,6 +2067,38 @@ export const ClinicWorkspace: React.FC<Props> = ({
                               {formatDate(selectedPatient.patient.registered_at || selectedPatient.patient.created_at, dateFormat) || '—'}
                             </span>
                           </div>
+                          {(() => {
+                            const lv = getLastVisitSummary(selectedPatient.patient.last_visited_date);
+                            const totalVisits = Number(selectedPatient.patient.total_visits ?? 0);
+                            const badgeClass =
+                              lv.caseType === 'new_case_due'
+                                ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
+                                : lv.caseType === 'follow_up'
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700';
+                            return (
+                              <div className="col-span-2 pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 flex-wrap">
+                                <div>
+                                  <span className="text-slate-500 block">Last Visited</span>
+                                  {lv.hasVisited ? (
+                                    <span className="font-mono-num font-semibold">
+                                      {formatDate(lv.isoDate, dateFormat)}{' '}
+                                      <span className="font-sans font-normal text-slate-600 dark:text-slate-400">
+                                        ({lv.elapsedLabel}{totalVisits > 0 ? ` · ${totalVisits} visit${totalVisits === 1 ? '' : 's'}` : ''})
+                                      </span>
+                                    </span>
+                                  ) : (
+                                    <span className="font-medium text-slate-500">No visits yet</span>
+                                  )}
+                                </div>
+                                <span
+                                  className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-semibold whitespace-nowrap ${badgeClass}`}
+                                >
+                                  {lv.caseLabel}
+                                </span>
+                              </div>
+                            );
+                          })()}
                           <div>
                             <span className="text-slate-500 block">Gender</span>
                             <span className="font-medium capitalize">
@@ -2237,7 +2342,21 @@ export const ClinicWorkspace: React.FC<Props> = ({
                       <select
                         required
                         value={bookForm.patientId}
-                        onChange={(e) => setBookForm({ ...bookForm, patientId: e.target.value })}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          const picked = patients.find((p) => p.id === nextId);
+                          const lv = picked ? getLastVisitSummary(picked.last_visited_date) : null;
+                          setBookForm((prev) => ({
+                            ...prev,
+                            patientId: nextId,
+                            visitType:
+                              lv && (prev.visitType === 'new_consultation' || prev.visitType === 'follow_up')
+                                ? lv.caseType === 'follow_up'
+                                  ? 'follow_up'
+                                  : 'new_consultation'
+                                : prev.visitType,
+                          }));
+                        }}
                         className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                       >
                         <option value="">
@@ -2253,6 +2372,30 @@ export const ClinicWorkspace: React.FC<Props> = ({
                           </option>
                         ))}
                       </select>
+                      {bookForm.patientId &&
+                        (() => {
+                          const picked = patients.find((p) => p.id === bookForm.patientId);
+                          if (!picked) return null;
+                          const lv = getLastVisitSummary(picked.last_visited_date);
+                          return (
+                            <div
+                              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] ${
+                                lv.caseType === 'new_case_due'
+                                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                                  : lv.caseType === 'follow_up'
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                                    : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              <span>
+                                {lv.hasVisited
+                                  ? `Last visited: ${formatDate(lv.isoDate, dateFormat)} (${lv.elapsedLabel})`
+                                  : 'First visit (no prior visits)'}
+                              </span>
+                              <span className="font-semibold whitespace-nowrap">{lv.caseLabel}</span>
+                            </div>
+                          );
+                        })()}
                       {bookPatientSearch.trim() && (
                         <p className="text-[11px] text-slate-500">
                           {filteredBookPatients.length > 1

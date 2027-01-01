@@ -256,33 +256,52 @@ clinicalRoutes.get('/api/encounters/:id', async (c) => {
   return c.json({ encounter, diagnoses: diagnoses.results, notes: notes.results });
 });
 
-// Edit DRAFT encounter ONLY — finalized encounters cannot be silently overwritten
+const encounterUpdateSchema = encounterSchema.partial().extend({
+  editReason: z.string().max(300).optional(),
+});
+
+// Edit consultation record:
+// - Draft encounters can be updated directly by authorized clinicians.
+// - Finalized/amended encounters reject silent overwrites (409), but allow audited doctor edits when an explicit editReason (>= 3 chars) is provided.
 clinicalRoutes.patch('/api/encounters/:id', async (c) => {
   const ctx = await requireClinicPermission(c, PERMISSIONS.CONSULTATIONS_MANAGE, { clinicalData: true });
   if (ctx instanceof Response) return ctx;
   const encId = c.req.param('id');
 
-  const existing = await c.env.DB.prepare(`SELECT status FROM encounters WHERE id = ? AND clinic_id = ?`)
+  const existing = await c.env.DB.prepare(
+    `SELECT * FROM encounters WHERE id = ? AND clinic_id = ?`
+  )
     .bind(encId, ctx.clinicId)
-    .first<{ status: string }>();
+    .first<Record<string, any>>();
 
   if (!existing) return c.json({ error: 'Consultation not found.' }, 404);
-  if (existing.status !== 'draft') {
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = encounterUpdateSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid consultation update.', details: parsed.error.flatten() }, 400);
+  }
+  const d = parsed.data;
+  const editReason = String(d.editReason ?? '').trim();
+
+  if (existing.status !== 'draft' && editReason.length < 3) {
     return c.json(
-      { error: 'Finalized clinical records cannot be silently overwritten. Use the formal amendment process.' },
+      {
+        error:
+          'Finalized clinical records cannot be silently overwritten. Provide a reason for edit (at least 3 characters) or add a formal amendment.',
+      },
       409
     );
   }
 
-  const body = await c.req.json().catch(() => null);
-  const parsed = encounterSchema.partial().safeParse(body);
-  if (!parsed.success) return c.json({ error: 'Invalid consultation update.' }, 400);
-  const d = parsed.data;
+  const nextStatus = existing.status === 'draft' ? 'draft' : 'amended';
 
   await c.env.DB.prepare(
     `UPDATE encounters
-     SET chief_complaint = COALESCE(?, chief_complaint),
+     SET encounter_date = COALESCE(?, encounter_date),
+         chief_complaint = COALESCE(?, chief_complaint),
          present_illness = COALESCE(?, present_illness),
+         relevant_history = COALESCE(?, relevant_history),
          examination_findings = COALESCE(?, examination_findings),
          vitals_json = COALESCE(?, vitals_json),
          prakriti_assessment = COALESCE(?, prakriti_assessment),
@@ -291,28 +310,190 @@ clinicalRoutes.patch('/api/encounters/:id', async (c) => {
          dietary_advice = COALESCE(?, dietary_advice),
          lifestyle_recommendations = COALESCE(?, lifestyle_recommendations),
          follow_up_instructions = COALESCE(?, follow_up_instructions),
-         next_follow_up_date = COALESCE(?, next_follow_up_date),
+         next_follow_up_date = CASE WHEN ? = 1 THEN ? ELSE next_follow_up_date END,
+         status = ?,
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
      WHERE id = ? AND clinic_id = ?`
   )
     .bind(
-      d.chiefComplaint ?? null,
-      d.presentIllness ?? null,
-      d.examinationFindings ?? null,
+      d.encounterDate ?? null,
+      d.chiefComplaint !== undefined ? d.chiefComplaint.trim() : null,
+      d.presentIllness !== undefined ? d.presentIllness.trim() : null,
+      d.relevantHistory !== undefined ? d.relevantHistory.trim() : null,
+      d.examinationFindings !== undefined ? d.examinationFindings.trim() : null,
       d.vitals ? JSON.stringify(d.vitals) : null,
-      d.prakritiAssessment ?? null,
-      d.clinicalAssessment ?? null,
-      d.treatmentPlan ?? null,
-      d.dietaryAdvice ?? null,
-      d.lifestyleRecommendations ?? null,
-      d.followUpInstructions ?? null,
-      d.nextFollowUpDate ?? null,
+      d.prakritiAssessment !== undefined ? d.prakritiAssessment.trim() : null,
+      d.clinicalAssessment !== undefined ? d.clinicalAssessment.trim() : null,
+      d.treatmentPlan !== undefined ? d.treatmentPlan.trim() : null,
+      d.dietaryAdvice !== undefined ? d.dietaryAdvice.trim() : null,
+      d.lifestyleRecommendations !== undefined ? d.lifestyleRecommendations.trim() : null,
+      d.followUpInstructions !== undefined ? d.followUpInstructions.trim() : null,
+      d.nextFollowUpDate !== undefined ? 1 : 0,
+      d.nextFollowUpDate ? d.nextFollowUpDate : null,
+      nextStatus,
       encId,
       ctx.clinicId
     )
     .run();
 
-  return c.json({ ok: true });
+  if (d.diagnoses !== undefined) {
+    await c.env.DB.prepare(`DELETE FROM diagnoses WHERE clinic_id = ? AND encounter_id = ?`)
+      .bind(ctx.clinicId, encId)
+      .run();
+    for (const diag of d.diagnoses) {
+      await c.env.DB.prepare(
+        `INSERT INTO diagnoses (id, clinic_id, encounter_id, code, title, ayurvedic_term, severity)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(generateId('diag'), ctx.clinicId, encId, diag.code, diag.title.trim(), diag.ayurvedicTerm, diag.severity)
+        .run();
+    }
+  }
+
+  if (existing.status !== 'draft') {
+    const changedFields: string[] = [];
+    if (d.chiefComplaint !== undefined && d.chiefComplaint.trim() !== String(existing.chief_complaint ?? '')) {
+      changedFields.push('Chief Complaint');
+    }
+    if (d.presentIllness !== undefined && d.presentIllness.trim() !== String(existing.present_illness ?? '')) {
+      changedFields.push('Present Illness');
+    }
+    if (d.examinationFindings !== undefined && d.examinationFindings.trim() !== String(existing.examination_findings ?? '')) {
+      changedFields.push('Examination Findings');
+    }
+    if (d.prakritiAssessment !== undefined && d.prakritiAssessment.trim() !== String(existing.prakriti_assessment ?? '')) {
+      changedFields.push('Prakriti');
+    }
+    if (d.vitals !== undefined && JSON.stringify(d.vitals) !== String(existing.vitals_json ?? '{}')) {
+      changedFields.push('Vitals');
+    }
+    if (d.clinicalAssessment !== undefined && d.clinicalAssessment.trim() !== String(existing.clinical_assessment ?? '')) {
+      changedFields.push('Clinical Assessment');
+    }
+    if (d.treatmentPlan !== undefined && d.treatmentPlan.trim() !== String(existing.treatment_plan ?? '')) {
+      changedFields.push('Treatment Plan');
+    }
+    if (d.dietaryAdvice !== undefined && d.dietaryAdvice.trim() !== String(existing.dietary_advice ?? '')) {
+      changedFields.push('Dietary Advice');
+    }
+    if (d.lifestyleRecommendations !== undefined && d.lifestyleRecommendations.trim() !== String(existing.lifestyle_recommendations ?? '')) {
+      changedFields.push('Lifestyle');
+    }
+    if (d.followUpInstructions !== undefined && d.followUpInstructions.trim() !== String(existing.follow_up_instructions ?? '')) {
+      changedFields.push('Follow-Up Instructions');
+    }
+    if (d.nextFollowUpDate !== undefined && (d.nextFollowUpDate || null) !== (existing.next_follow_up_date || null)) {
+      changedFields.push('Next Follow-Up Date');
+    }
+    if (d.diagnoses !== undefined) {
+      changedFields.push('Diagnoses');
+    }
+
+    const summaryNote =
+      changedFields.length > 0
+        ? `Doctor updated consultation record (${changedFields.join(', ')}).`
+        : 'Doctor reviewed and updated consultation record.';
+
+    await c.env.DB.prepare(
+      `INSERT INTO clinical_notes (id, clinic_id, encounter_id, note_type, content, amendment_reason, author_user_id)
+       VALUES (?, ?, ?, 'amendment', ?, ?, ?)`
+    )
+      .bind(generateId('note'), ctx.clinicId, encId, summaryNote, editReason, ctx.auth.user.id)
+      .run();
+
+    await writeAuditLog(c.env.DB, {
+      clinicId: ctx.clinicId,
+      actorUserId: ctx.auth.user.id,
+      actorRole: ctx.auth.roleCode,
+      action: 'encounter_amended_edit',
+      entityType: 'encounter',
+      entityId: encId,
+      metadata: { reason: editReason, changedFields },
+    });
+  } else {
+    await writeAuditLog(c.env.DB, {
+      clinicId: ctx.clinicId,
+      actorUserId: ctx.auth.user.id,
+      actorRole: ctx.auth.roleCode,
+      action: 'encounter_draft_updated',
+      entityType: 'encounter',
+      entityId: encId,
+    });
+  }
+
+  const [updatedEnc, diagnoses, notes] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT e.*, p.full_name AS patient_name, p.patient_code, p.date_of_birth, p.gender, p.phone AS patient_phone,
+              d.display_name AS doctor_name, d.qualifications, d.registration_number
+       FROM encounters e
+       JOIN patients p ON p.id = e.patient_id AND p.clinic_id = e.clinic_id
+       JOIN doctor_profiles d ON d.id = e.doctor_id AND d.clinic_id = e.clinic_id
+       WHERE e.id = ? AND e.clinic_id = ?`
+    )
+      .bind(encId, ctx.clinicId)
+      .first(),
+    c.env.DB.prepare(`SELECT * FROM diagnoses WHERE clinic_id = ? AND encounter_id = ?`).bind(ctx.clinicId, encId).all(),
+    c.env.DB.prepare(
+      `SELECT cn.*, u.full_name AS author_name FROM clinical_notes cn
+       JOIN users u ON u.id = cn.author_user_id
+       WHERE cn.clinic_id = ? AND cn.encounter_id = ? ORDER BY cn.created_at ASC`
+    )
+      .bind(ctx.clinicId, encId)
+      .all(),
+  ]);
+
+  return c.json({
+    ok: true,
+    encounter: updatedEnc,
+    diagnoses: diagnoses.results,
+    notes: notes.results,
+  });
+});
+
+// Edit an existing clinical note / amendment comment (authorized clinician only, audited)
+clinicalRoutes.patch('/api/encounters/:id/notes/:noteId', async (c) => {
+  const ctx = await requireClinicPermission(c, PERMISSIONS.CONSULTATIONS_MANAGE, { clinicalData: true });
+  if (ctx instanceof Response) return ctx;
+  const encId = c.req.param('id');
+  const noteId = c.req.param('noteId');
+
+  const existing = await c.env.DB.prepare(
+    `SELECT id FROM clinical_notes WHERE id = ? AND encounter_id = ? AND clinic_id = ?`
+  )
+    .bind(noteId, encId, ctx.clinicId)
+    .first();
+
+  if (!existing) {
+    return c.json({ error: 'Clinical note not found in your clinic.' }, 404);
+  }
+
+  const body = (await c.req.json().catch(() => null)) as Record<string, any> | null;
+  const content = String(body?.content ?? '').trim();
+  const reason = body?.reason !== undefined ? String(body.reason ?? '').trim() : null;
+  if (content.length < 3 || content.length > 2000) {
+    return c.json({ error: 'Clinical note content must be between 3 and 2000 characters.' }, 400);
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE clinical_notes
+     SET content = ?,
+         amendment_reason = COALESCE(?, amendment_reason)
+     WHERE id = ? AND encounter_id = ? AND clinic_id = ?`
+  )
+    .bind(content, reason, noteId, encId, ctx.clinicId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    clinicId: ctx.clinicId,
+    actorUserId: ctx.auth.user.id,
+    actorRole: ctx.auth.roleCode,
+    action: 'encounter_note_updated',
+    entityType: 'clinical_note',
+    entityId: noteId,
+    metadata: { encounterId: encId },
+  });
+
+  return c.json({ ok: true, id: noteId });
 });
 
 // Finalize Consultation

@@ -10,6 +10,38 @@ import { formatIndianPhoneDisplay, normalizeIndianPhone } from '../lib/phone.ts'
 
 const patientRoutes = new Hono<{ Bindings: WorkerEnv; Variables: AppVariables }>();
 
+async function getPatientVisitStats(
+  db: WorkerEnv['DB'],
+  clinicId: string,
+  patientId: string
+): Promise<{ last_visited_date: string | null; total_visits: number }> {
+  const [apptStats, encStats] = await Promise.all([
+    db
+      .prepare(
+        `SELECT MAX(appointment_date) AS last_date, COUNT(*) AS cnt
+         FROM appointments
+         WHERE clinic_id = ? AND patient_id = ?
+           AND status IN ('checked_in', 'in_consultation', 'completed')`
+      )
+      .bind(clinicId, patientId)
+      .first<{ last_date: string | null; cnt: number }>(),
+    db
+      .prepare(
+        `SELECT MAX(encounter_date) AS last_date, COUNT(*) AS cnt
+         FROM encounters
+         WHERE clinic_id = ? AND patient_id = ?`
+      )
+      .bind(clinicId, patientId)
+      .first<{ last_date: string | null; cnt: number }>(),
+  ]);
+
+  const aDate = apptStats?.last_date ?? null;
+  const eDate = encStats?.last_date ?? null;
+  const last_visited_date = !aDate ? eDate : !eDate ? aDate : aDate >= eDate ? aDate : eDate;
+  const total_visits = Math.max(Number(apptStats?.cnt ?? 0), Number(encStats?.cnt ?? 0));
+  return { last_visited_date, total_visits };
+}
+
 // List & search patients (tenant-scoped, paginated, role-filtered clinical fields)
 patientRoutes.get('/api/patients', async (c) => {
   const ctx = await requireClinicPermission(c, PERMISSIONS.PATIENTS_VIEW);
@@ -21,11 +53,42 @@ patientRoutes.get('/api/patients', async (c) => {
   const offset = Math.max(0, Number(c.req.query('offset') ?? 0));
   const canSeeClinical = auth.permissions.has(PERMISSIONS.PATIENTS_CLINICAL_VIEW);
 
+  const visitSelectCols = `
+    CASE
+      WHEN lv_a.last_appt_date IS NULL THEN lv_e.last_enc_date
+      WHEN lv_e.last_enc_date IS NULL THEN lv_a.last_appt_date
+      WHEN lv_a.last_appt_date >= lv_e.last_enc_date THEN lv_a.last_appt_date
+      ELSE lv_e.last_enc_date
+    END AS last_visited_date,
+    CASE
+      WHEN COALESCE(lv_a.completed_appt_count, 0) >= COALESCE(lv_e.enc_count, 0)
+        THEN COALESCE(lv_a.completed_appt_count, 0)
+      ELSE COALESCE(lv_e.enc_count, 0)
+    END AS total_visits`;
+
+  const visitJoins = `
+    LEFT JOIN (
+      SELECT patient_id,
+             MAX(appointment_date) AS last_appt_date,
+             COUNT(*) AS completed_appt_count
+      FROM appointments
+      WHERE clinic_id = ? AND status IN ('checked_in', 'in_consultation', 'completed')
+      GROUP BY patient_id
+    ) lv_a ON lv_a.patient_id = p.id
+    LEFT JOIN (
+      SELECT patient_id,
+             MAX(encounter_date) AS last_enc_date,
+             COUNT(*) AS enc_count
+      FROM encounters
+      WHERE clinic_id = ?
+      GROUP BY patient_id
+    ) lv_e ON lv_e.patient_id = p.id`;
+
   const selectCols = canSeeClinical
-    ? `p.*, d.display_name AS assigned_doctor_name`
+    ? `p.*, d.display_name AS assigned_doctor_name, ${visitSelectCols}`
     : `p.id, p.clinic_id, p.patient_code, p.full_name, p.date_of_birth, p.gender, p.phone, p.email,
        p.address, p.preferred_language, p.emergency_contact_name, p.emergency_contact_phone,
-       p.assigned_doctor_id, p.status, p.registered_at, d.display_name AS assigned_doctor_name`;
+       p.assigned_doctor_id, p.status, p.registered_at, d.display_name AS assigned_doctor_name, ${visitSelectCols}`;
 
   let rows;
   let totalRow;
@@ -38,6 +101,7 @@ patientRoutes.get('/api/patients', async (c) => {
       `SELECT ${selectCols}
        FROM patients p
        LEFT JOIN doctor_profiles d ON d.id = p.assigned_doctor_id AND d.clinic_id = p.clinic_id
+       ${visitJoins}
        WHERE p.clinic_id = ? AND p.status = 'active'
          AND (
            p.full_name LIKE ?
@@ -48,7 +112,7 @@ patientRoutes.get('/api/patients', async (c) => {
        ORDER BY p.registered_at DESC
        LIMIT ? OFFSET ?`
     )
-      .bind(clinicId, like, like, like, qDigits, digitsLike, digitsLike, limit, offset)
+      .bind(clinicId, clinicId, clinicId, like, like, like, qDigits, digitsLike, digitsLike, limit, offset)
       .all();
 
     totalRow = await c.env.DB.prepare(
@@ -68,11 +132,12 @@ patientRoutes.get('/api/patients', async (c) => {
       `SELECT ${selectCols}
        FROM patients p
        LEFT JOIN doctor_profiles d ON d.id = p.assigned_doctor_id AND d.clinic_id = p.clinic_id
+       ${visitJoins}
        WHERE p.clinic_id = ? AND p.status = 'active'
        ORDER BY p.registered_at DESC
        LIMIT ? OFFSET ?`
     )
-      .bind(clinicId, limit, offset)
+      .bind(clinicId, clinicId, clinicId, limit, offset)
       .all();
 
     totalRow = await c.env.DB.prepare(
@@ -418,22 +483,28 @@ patientRoutes.get('/api/patients/:id', async (c) => {
     schedules = schRes.results;
   }
 
-  const patientPhoneNorm = String(patient.phone_normalized ?? '') || (normalizeIndianPhone(String(patient.phone ?? '')) ?? '');
-  const familyMembersRes = patientPhoneNorm
-    ? await c.env.DB.prepare(
-        `SELECT id, patient_code, full_name, date_of_birth, gender, phone
-         FROM patients
-         WHERE clinic_id = ? AND status = 'active' AND id != ?
-           AND (phone_normalized = ? OR phone = ?)
-         ORDER BY full_name ASC
-         LIMIT 20`
-      )
-        .bind(clinicId, patientId, patientPhoneNorm, String(patient.phone ?? ''))
-        .all()
-    : { results: [] };
+  const [visitStats, familyMembersRes] = await Promise.all([
+    getPatientVisitStats(c.env.DB, clinicId, patientId),
+    (() => {
+      const patientPhoneNorm =
+        String(patient.phone_normalized ?? '') || (normalizeIndianPhone(String(patient.phone ?? '')) ?? '');
+      return patientPhoneNorm
+        ? c.env.DB.prepare(
+            `SELECT id, patient_code, full_name, date_of_birth, gender, phone
+             FROM patients
+             WHERE clinic_id = ? AND status = 'active' AND id != ?
+               AND (phone_normalized = ? OR phone = ?)
+             ORDER BY full_name ASC
+             LIMIT 20`
+          )
+            .bind(clinicId, patientId, patientPhoneNorm, String(patient.phone ?? ''))
+            .all()
+        : Promise.resolve({ results: [] });
+    })(),
+  ]);
 
   return c.json({
-    patient: safePatient,
+    patient: { ...safePatient, ...visitStats },
     canSeeClinical,
     familyMembers: familyMembersRes.results,
     consents: consents.results,
@@ -581,18 +652,21 @@ patientRoutes.patch('/api/patients/:id', async (c) => {
 
   const updatedPhoneNormFinal =
     String(updated?.phone_normalized ?? '') || (normalizeIndianPhone(String(updated?.phone ?? '')) ?? '');
-  const familyMembersRes = updatedPhoneNormFinal
-    ? await c.env.DB.prepare(
-        `SELECT id, patient_code, full_name, date_of_birth, gender, phone
-         FROM patients
-         WHERE clinic_id = ? AND status = 'active' AND id != ?
-           AND (phone_normalized = ? OR phone = ?)
-         ORDER BY full_name ASC
-         LIMIT 20`
-      )
-        .bind(clinicId, patientId, updatedPhoneNormFinal, String(updated?.phone ?? ''))
-        .all()
-    : { results: [] };
+  const [visitStats, familyMembersRes] = await Promise.all([
+    getPatientVisitStats(c.env.DB, clinicId, patientId),
+    updatedPhoneNormFinal
+      ? c.env.DB.prepare(
+          `SELECT id, patient_code, full_name, date_of_birth, gender, phone
+           FROM patients
+           WHERE clinic_id = ? AND status = 'active' AND id != ?
+             AND (phone_normalized = ? OR phone = ?)
+           ORDER BY full_name ASC
+           LIMIT 20`
+        )
+          .bind(clinicId, patientId, updatedPhoneNormFinal, String(updated?.phone ?? ''))
+          .all()
+      : Promise.resolve({ results: [] }),
+  ]);
 
   await writeAuditLog(c.env.DB, {
     clinicId,
@@ -605,7 +679,7 @@ patientRoutes.patch('/api/patients/:id', async (c) => {
 
   return c.json({
     ok: true,
-    patient: safeUpdated,
+    patient: safeUpdated ? { ...safeUpdated, ...visitStats } : safeUpdated,
     familyMembers: familyMembersRes.results,
   });
 });

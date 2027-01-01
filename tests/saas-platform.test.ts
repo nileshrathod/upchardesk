@@ -12,6 +12,7 @@ import type { WorkerEnv } from '../worker/types.ts';
 import {
   calculateAgeLabel,
   formatDate,
+  getLastVisitSummary,
   maskDateInput,
   parseFormattedDate,
 } from '../src/lib/date.ts';
@@ -1376,7 +1377,222 @@ describe('UpcharDesk Multi-Clinic Healthcare SaaS — Security, Isolation & Clin
     });
     expect(crossClinicEdit.status).toBe(404);
   });
+
+  it('23. Patient Last Visited date, visit count, elapsed duration, and 6-month New Case vs Follow-Up calculation', async () => {
+    const clinicAToken = await login('dr.mehta@arogyavaidya.example');
+    const receptionistToken = await login('reception@arogyavaidya.example');
+
+    // Register a fresh patient with no visits yet
+    const patRes = await req('/api/patients', {
+      method: 'POST',
+      token: clinicAToken,
+      body: {
+        fullName: 'Last Visit Test Patient',
+        phone: '9825099222',
+        dateOfBirth: '1990-05-10',
+        gender: 'female',
+      },
+    });
+    expect(patRes.status).toBe(201);
+    const patId = patRes.json.id;
+
+    // Before any visit: last_visited_date is null, total_visits is 0
+    const beforeList = await req('/api/patients?q=9825099222', { token: receptionistToken });
+    expect(beforeList.status).toBe(200);
+    const beforeRow = beforeList.json.patients.find((p: any) => p.id === patId);
+    expect(beforeRow?.last_visited_date ?? null).toBeNull();
+    expect(Number(beforeRow?.total_visits ?? 0)).toBe(0);
+    expect(beforeRow?.allergies).toBeUndefined(); // Receptionist still cannot see clinical fields
+
+    // Record a consultation encounter on 2026-06-15 (more than 6 months before 2027-01-01)
+    const encRes = await req('/api/encounters', {
+      method: 'POST',
+      token: clinicAToken,
+      body: {
+        patientId: patId,
+        encounterDate: '2026-06-15',
+        chiefComplaint: 'Seasonal cough',
+      },
+    });
+    expect(encRes.status).toBe(201);
+
+    // Both doctor and receptionist now see last_visited_date = '2026-06-15' and total_visits = 1
+    const afterEncList = await req('/api/patients?q=9825099222', { token: receptionistToken });
+    const afterEncRow = afterEncList.json.patients.find((p: any) => p.id === patId);
+    expect(afterEncRow?.last_visited_date).toBe('2026-06-15');
+    expect(Number(afterEncRow?.total_visits)).toBe(1);
+
+    const detailRes = await req(`/api/patients/${patId}`, { token: receptionistToken });
+    expect(detailRes.status).toBe(200);
+    expect(detailRes.json.patient.last_visited_date).toBe('2026-06-15');
+    expect(Number(detailRes.json.patient.total_visits)).toBe(1);
+
+    // Unit checks on getLastVisitSummary elapsed duration & 6-month New Case threshold
+    const ref = new Date(2027, 0, 1); // 2027-01-01
+    expect(getLastVisitSummary(null, ref)).toMatchObject({
+      hasVisited: false,
+      elapsedLabel: 'No visits yet',
+      caseType: 'new_patient',
+      caseLabel: 'New Case',
+    });
+    expect(getLastVisitSummary('2027-01-01', ref)).toMatchObject({
+      elapsedLabel: 'Today',
+      caseType: 'follow_up',
+      caseLabel: 'Follow-Up',
+    });
+    expect(getLastVisitSummary('2026-12-31', ref)).toMatchObject({
+      elapsedLabel: 'Yesterday',
+      caseType: 'follow_up',
+    });
+    expect(getLastVisitSummary('2026-12-20', ref)).toMatchObject({
+      elapsedLabel: '12 days ago',
+      caseType: 'follow_up',
+    });
+    expect(getLastVisitSummary('2026-12-01', ref)).toMatchObject({
+      elapsedLabel: '1 month ago',
+      totalMonths: 1,
+      caseType: 'follow_up',
+    });
+    expect(getLastVisitSummary('2026-10-15', ref)).toMatchObject({
+      elapsedLabel: '2 months 17 days ago',
+      totalMonths: 2,
+      caseType: 'follow_up',
+    });
+    expect(getLastVisitSummary('2026-07-01', ref)).toMatchObject({
+      elapsedLabel: '6 months ago',
+      totalMonths: 6,
+      caseType: 'new_case_due',
+      caseLabel: 'New Case (6+ mos)',
+    });
+    expect(getLastVisitSummary('2026-06-15', ref)).toMatchObject({
+      elapsedLabel: '6 months 17 days ago',
+      totalMonths: 6,
+      caseType: 'new_case_due',
+      caseLabel: 'New Case (6+ mos)',
+    });
+    expect(getLastVisitSummary('2025-10-01', ref)).toMatchObject({
+      elapsedLabel: '1 yr 3 months ago',
+      totalMonths: 15,
+      caseType: 'new_case_due',
+      caseLabel: 'New Case (6+ mos)',
+    });
+  });
+
+  it('24. Doctor can view and edit draft/finalized consultations (with audit reason) and edit clinical notes, with RBAC & tenant isolation', async () => {
+    const doctorAToken = await login('dr.mehta@arogyavaidya.example');
+    const receptionistToken = await login('reception@arogyavaidya.example');
+    const doctorBToken = await login('dr.joshi@prakritikendra.example');
+
+    // Create draft consultation
+    const created = await req('/api/encounters', {
+      method: 'POST',
+      token: doctorAToken,
+      body: {
+        patientId: 'pat_a_1',
+        chiefComplaint: 'Mild sore throat',
+        prakritiAssessment: 'Pitta-Vata',
+        vitals: { bp: '120/80', pulse: '74' },
+        diagnoses: [{ title: 'Upper respiratory irritation', ayurvedicTerm: 'Kasa' }],
+      },
+    });
+    expect(created.status).toBe(201);
+    const encId = created.json.id;
+
+    // Doctor edits draft directly without requiring editReason
+    const draftEdit = await req(`/api/encounters/${encId}`, {
+      method: 'PATCH',
+      token: doctorAToken,
+      body: {
+        chiefComplaint: 'Mild sore throat and light cold',
+        treatmentPlan: 'Warm saline gargle & Sitopaladi churna',
+        diagnoses: [{ title: 'Viral pharyngitis', ayurvedicTerm: 'Kanthashotha' }],
+      },
+    });
+    expect(draftEdit.status).toBe(200);
+    expect(draftEdit.json.encounter.chief_complaint).toBe('Mild sore throat and light cold');
+    expect(draftEdit.json.encounter.status).toBe('draft');
+    expect(draftEdit.json.diagnoses[0]?.title).toBe('Viral pharyngitis');
+
+    // Finalize consultation
+    const finalized = await req(`/api/encounters/${encId}/finalize`, { method: 'POST', token: doctorAToken });
+    expect(finalized.status).toBe(200);
+
+    // Silent overwrite without editReason is still blocked (409)
+    const silentEdit = await req(`/api/encounters/${encId}`, {
+      method: 'PATCH',
+      token: doctorAToken,
+      body: { chiefComplaint: 'Silent edit attempt' },
+    });
+    expect(silentEdit.status).toBe(409);
+
+    // Audited doctor edit WITH editReason succeeds, updates record, sets status=amended, and appends audit note
+    const auditedEdit = await req(`/api/encounters/${encId}`, {
+      method: 'PATCH',
+      token: doctorAToken,
+      body: {
+        chiefComplaint: 'Sore throat, mild cold, and evening fatigue',
+        dietaryAdvice: 'Avoid cold drinks; take warm ginger tea',
+        editReason: 'Added evening fatigue symptom mentioned before checkout',
+      },
+    });
+    expect(auditedEdit.status).toBe(200);
+    expect(auditedEdit.json.encounter.status).toBe('amended');
+    expect(auditedEdit.json.encounter.chief_complaint).toBe('Sore throat, mild cold, and evening fatigue');
+    expect(auditedEdit.json.encounter.dietary_advice).toBe('Avoid cold drinks; take warm ginger tea');
+    expect(auditedEdit.json.notes.length).toBeGreaterThanOrEqual(1);
+
+    const noteId = auditedEdit.json.notes[0].id;
+
+    // Doctor can edit the clinical note / amendment comment
+    const noteEdit = await req(`/api/encounters/${encId}/notes/${noteId}`, {
+      method: 'PATCH',
+      token: doctorAToken,
+      body: {
+        reason: 'Clarified patient-reported symptoms',
+        content: 'Updated chief complaint and dietary advice after review.',
+      },
+    });
+    expect(noteEdit.status).toBe(200);
+
+    const detail = await req(`/api/encounters/${encId}`, { token: doctorAToken });
+    expect(detail.status).toBe(200);
+    const updatedNote = detail.json.notes.find((n: any) => n.id === noteId);
+    expect(updatedNote?.content).toBe('Updated chief complaint and dietary advice after review.');
+    expect(updatedNote?.amendment_reason).toBe('Clarified patient-reported symptoms');
+
+    // Receptionist is strictly forbidden from editing consultations or notes (403)
+    const recEdit = await req(`/api/encounters/${encId}`, {
+      method: 'PATCH',
+      token: receptionistToken,
+      body: { chiefComplaint: 'Unauthorized edit', editReason: 'Should fail' },
+    });
+    expect(recEdit.status).toBe(403);
+
+    const recNoteEdit = await req(`/api/encounters/${encId}/notes/${noteId}`, {
+      method: 'PATCH',
+      token: receptionistToken,
+      body: { content: 'Unauthorized note edit' },
+    });
+    expect(recNoteEdit.status).toBe(403);
+
+    // Cross-clinic doctor cannot edit Clinic A's consultation or clinical note (404)
+    const crossClinicEdit = await req(`/api/encounters/${encId}`, {
+      method: 'PATCH',
+      token: doctorBToken,
+      body: { chiefComplaint: 'Cross tenant tamper', editReason: 'Should fail' },
+    });
+    expect(crossClinicEdit.status).toBe(404);
+
+    const crossClinicNoteEdit = await req(`/api/encounters/${encId}/notes/${noteId}`, {
+      method: 'PATCH',
+      token: doctorBToken,
+      body: { content: 'Cross tenant note tamper' },
+    });
+    expect(crossClinicNoteEdit.status).toBe(404);
+  });
 });
+
+
 
 
 

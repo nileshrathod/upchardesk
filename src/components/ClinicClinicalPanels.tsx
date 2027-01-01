@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, FileText, ShieldCheck, RefreshCw, Send, Play, Trash2 } from 'lucide-react';
+import { Plus, FileText, ShieldCheck, RefreshCw, Send, Play, Trash2, Pencil, Eye, X, CheckCircle2 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import type { Language } from '../i18n/translations.ts';
 import { TRANSLATIONS } from '../i18n/translations.ts';
@@ -41,6 +41,39 @@ export const ClinicClinicalPanels: React.FC<ClinicalProps> = ({
   const [amendTarget, setAmendTarget] = useState<string | null>(null);
   const [amendReason, setAmendReason] = useState('');
   const [amendContent, setAmendContent] = useState('');
+
+  // Selected consultation View -> Edit state
+  const [selectedEncDetail, setSelectedEncDetail] = useState<{
+    encounter: Record<string, any>;
+    diagnoses: Array<Record<string, any>>;
+    notes: Array<Record<string, any>>;
+  } | null>(null);
+  const [loadingEncDetail, setLoadingEncDetail] = useState(false);
+  const [editingEncounter, setEditingEncounter] = useState(false);
+  const [savingEncounterEdit, setSavingEncounterEdit] = useState(false);
+  const [editEncForm, setEditEncForm] = useState({
+    chiefComplaint: '',
+    presentIllness: '',
+    examinationFindings: '',
+    prakritiAssessment: '',
+    bp: '',
+    pulse: '',
+    weightKg: '',
+    tempF: '',
+    clinicalAssessment: '',
+    diagnosisTitle: '',
+    ayurvedicTerm: '',
+    treatmentPlan: '',
+    dietaryAdvice: '',
+    lifestyleRecommendations: '',
+    followUpInstructions: '',
+    nextFollowUpDate: '',
+    editReason: '',
+  });
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editNoteReason, setEditNoteReason] = useState('');
+  const [editNoteContent, setEditNoteContent] = useState('');
+  const [savingNoteEdit, setSavingNoteEdit] = useState(false);
 
   const [encForm, setEncForm] = useState({
     patientId: '',
@@ -229,11 +262,168 @@ export const ClinicClinicalPanels: React.FC<ClinicalProps> = ({
     }
   };
 
+  const parseVitalsSafe = (raw: unknown): Record<string, string> => {
+    if (!raw) return {};
+    if (typeof raw === 'object') return raw as Record<string, string>;
+    try {
+      const parsed = JSON.parse(String(raw));
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const populateEditEncounterForm = (detail: {
+    encounter: Record<string, any>;
+    diagnoses: Array<Record<string, any>>;
+  }) => {
+    const enc = detail.encounter;
+    const vitals = parseVitalsSafe(enc.vitals_json);
+    const primaryDiag = detail.diagnoses?.[0];
+    setEditEncForm({
+      chiefComplaint: String(enc.chief_complaint ?? ''),
+      presentIllness: String(enc.present_illness ?? ''),
+      examinationFindings: String(enc.examination_findings ?? ''),
+      prakritiAssessment: String(enc.prakriti_assessment ?? ''),
+      bp: String(vitals.bp ?? ''),
+      pulse: String(vitals.pulse ?? ''),
+      weightKg: String(vitals.weight_kg ?? ''),
+      tempF: String(vitals.temp_f ?? ''),
+      clinicalAssessment: String(enc.clinical_assessment ?? ''),
+      diagnosisTitle: String(primaryDiag?.title ?? ''),
+      ayurvedicTerm: String(primaryDiag?.ayurvedic_term ?? ''),
+      treatmentPlan: String(enc.treatment_plan ?? ''),
+      dietaryAdvice: String(enc.dietary_advice ?? ''),
+      lifestyleRecommendations: String(enc.lifestyle_recommendations ?? ''),
+      followUpInstructions: String(enc.follow_up_instructions ?? ''),
+      nextFollowUpDate: String(enc.next_follow_up_date ?? ''),
+      editReason: '',
+    });
+  };
+
+  const openEncounterDetail = async (id: string, openInEditMode = false) => {
+    setLoadingEncDetail(true);
+    try {
+      const detail = await apiRequest<{
+        encounter: Record<string, any>;
+        diagnoses: Array<Record<string, any>>;
+        notes: Array<Record<string, any>>;
+      }>(`/api/encounters/${id}`);
+      setSelectedEncDetail(detail);
+      setEditingNoteId(null);
+      if (openInEditMode && canConsult) {
+        populateEditEncounterForm(detail);
+        setEditingEncounter(true);
+      } else {
+        setEditingEncounter(false);
+      }
+    } catch (err: any) {
+      onFeedback(err.message, true);
+    } finally {
+      setLoadingEncDetail(false);
+    }
+  };
+
+  const startEditSelectedEncounter = () => {
+    if (!selectedEncDetail || !canConsult) return;
+    populateEditEncounterForm(selectedEncDetail);
+    setEditingEncounter(true);
+  };
+
+  const handleSaveEncounterEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedEncDetail?.encounter?.id || savingEncounterEdit) return;
+    const isFinalized = selectedEncDetail.encounter.status !== 'draft';
+    if (isFinalized && editEncForm.editReason.trim().length < 3) {
+      onFeedback('Please enter a brief reason for editing this finalized consultation (at least 3 characters).', true);
+      return;
+    }
+    setSavingEncounterEdit(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        encounter: Record<string, any>;
+        diagnoses: Array<Record<string, any>>;
+        notes: Array<Record<string, any>>;
+      }>(`/api/encounters/${selectedEncDetail.encounter.id}`, {
+        method: 'PATCH',
+        body: {
+          chiefComplaint: editEncForm.chiefComplaint.trim(),
+          presentIllness: editEncForm.presentIllness.trim(),
+          examinationFindings: editEncForm.examinationFindings.trim(),
+          prakritiAssessment: editEncForm.prakritiAssessment.trim(),
+          vitals: {
+            bp: editEncForm.bp.trim(),
+            pulse: editEncForm.pulse.trim(),
+            weight_kg: editEncForm.weightKg.trim(),
+            temp_f: editEncForm.tempF.trim(),
+          },
+          clinicalAssessment: editEncForm.clinicalAssessment.trim(),
+          treatmentPlan: editEncForm.treatmentPlan.trim(),
+          dietaryAdvice: editEncForm.dietaryAdvice.trim(),
+          lifestyleRecommendations: editEncForm.lifestyleRecommendations.trim(),
+          followUpInstructions: editEncForm.followUpInstructions.trim(),
+          nextFollowUpDate: editEncForm.nextFollowUpDate || null,
+          diagnoses: editEncForm.diagnosisTitle.trim()
+            ? [
+                {
+                  title: editEncForm.diagnosisTitle.trim(),
+                  ayurvedicTerm: editEncForm.ayurvedicTerm.trim(),
+                },
+              ]
+            : [],
+          ...(isFinalized ? { editReason: editEncForm.editReason.trim() } : {}),
+        },
+      });
+      setSelectedEncDetail({
+        encounter: res.encounter,
+        diagnoses: res.diagnoses,
+        notes: res.notes,
+      });
+      setEditingEncounter(false);
+      onFeedback(
+        isFinalized
+          ? 'Consultation updated with audit trail entry.'
+          : 'Consultation draft updated.'
+      );
+      loadSectionData();
+    } catch (err: any) {
+      onFeedback(err.message, true);
+    } finally {
+      setSavingEncounterEdit(false);
+    }
+  };
+
+  const handleSaveNoteEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedEncDetail?.encounter?.id || !editingNoteId || savingNoteEdit) return;
+    setSavingNoteEdit(true);
+    try {
+      await apiRequest(`/api/encounters/${selectedEncDetail.encounter.id}/notes/${editingNoteId}`, {
+        method: 'PATCH',
+        body: {
+          reason: editNoteReason.trim(),
+          content: editNoteContent.trim(),
+        },
+      });
+      setEditingNoteId(null);
+      onFeedback('Clinical note updated.');
+      await openEncounterDetail(selectedEncDetail.encounter.id, false);
+    } catch (err: any) {
+      onFeedback(err.message, true);
+    } finally {
+      setSavingNoteEdit(false);
+    }
+  };
+
   const handleFinalizeEncounter = async (id: string) => {
     try {
       await apiRequest(`/api/encounters/${id}/finalize`, { method: 'POST' });
       onFeedback('Consultation finalized and locked with audit trail.');
       loadSectionData();
+      if (selectedEncDetail?.encounter?.id === id) {
+        openEncounterDetail(id, false);
+      }
     } catch (err: any) {
       onFeedback(err.message, true);
     }
@@ -242,8 +432,9 @@ export const ClinicClinicalPanels: React.FC<ClinicalProps> = ({
   const handleSubmitAmendment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!amendTarget) return;
+    const targetId = amendTarget;
     try {
-      await apiRequest(`/api/encounters/${amendTarget}/amend`, {
+      await apiRequest(`/api/encounters/${targetId}/amend`, {
         method: 'POST',
         body: { reason: amendReason, content: amendContent },
       });
@@ -252,6 +443,9 @@ export const ClinicClinicalPanels: React.FC<ClinicalProps> = ({
       setAmendContent('');
       onFeedback('Formal clinical amendment appended.');
       loadSectionData();
+      if (selectedEncDetail?.encounter?.id === targetId) {
+        openEncounterDetail(targetId, false);
+      }
     } catch (err: any) {
       onFeedback(err.message, true);
     }
@@ -519,88 +713,610 @@ export const ClinicClinicalPanels: React.FC<ClinicalProps> = ({
           </form>
         )}
 
-        {/* Encounters DataTable */}
-        <DataTable
-          title="Clinical Consultations & Encounters"
-          subtitle="Immutable consultation history with Prakriti assessment and formal amendments"
-          exportFileName="clinic-consultations"
-          data={encounters}
-          getRowKey={(enc) => enc.id}
-          searchPlaceholder="Search patient name, code, doctor, chief complaint, Prakriti, date, or status..."
-          emptyMessage="No consultations recorded in this clinic yet."
-          branding={branding}
-          columns={[
-            {
-              key: 'encounter_date',
-              header: 'Date',
-              exportValue: (enc) => formatDate(enc.encounter_date, dateFormat),
-              render: (enc) => <span className="font-mono-num text-xs">{formatDate(enc.encounter_date, dateFormat)}</span>,
-            },
-            {
-              key: 'patient_name',
-              header: 'Patient & Doctor',
-              exportValue: (enc) => `${enc.patient_name} (${enc.patient_code}) | ${enc.doctor_name}`,
-              render: (enc) => (
-                <div>
-                  <p className="font-medium text-slate-900 dark:text-white">{enc.patient_name}</p>
-                  <p className="text-xs font-mono-num text-slate-500">{enc.patient_code} · {enc.doctor_name}</p>
-                </div>
-              ),
-            },
-            {
-              key: 'chief_complaint',
-              header: 'Chief Complaint',
-              exportValue: (enc) => enc.chief_complaint,
-              render: (enc) => (
-                <p className="text-slate-800 dark:text-slate-200 line-clamp-2 max-w-md">{enc.chief_complaint}</p>
-              ),
-            },
-            {
-              key: 'prakriti_assessment',
-              header: 'Prakriti',
-              exportValue: (enc) => enc.prakriti_assessment || '—',
-              render: (enc) => <span className="text-xs text-slate-600 dark:text-slate-300">{enc.prakriti_assessment || '—'}</span>,
-            },
-            {
-              key: 'status',
-              header: 'Status',
-              exportValue: (enc) => enc.status,
-              render: (enc) => (
-                <span className={`text-xs font-medium ${enc.status === 'draft' ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
-                  {enc.status}
-                </span>
-              ),
-            },
-            {
-              key: 'actions',
-              header: 'Actions',
-              isAction: true,
-              align: 'right',
-              render: (enc) => (
-                <div className="whitespace-nowrap">
-                  {canConsult && enc.status === 'draft' && (
+        {/* Encounters DataTable + View/Edit Detail Panel */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className={selectedEncDetail ? 'lg:col-span-7' : 'lg:col-span-12'}>
+            <DataTable
+              title="Clinical Consultations & Encounters"
+              subtitle="Click any consultation to view full clinical notes; authorized doctors can edit drafts or update finalized records with an audit trail."
+              exportFileName="clinic-consultations"
+              data={encounters}
+              getRowKey={(enc) => enc.id}
+              searchPlaceholder="Search patient name, code, doctor, chief complaint, Prakriti, date, or status..."
+              emptyMessage="No consultations recorded in this clinic yet."
+              branding={branding}
+              columns={[
+                {
+                  key: 'encounter_date',
+                  header: 'Date',
+                  sortValue: (enc) => enc.encounter_date || '',
+                  exportValue: (enc) => formatDate(enc.encounter_date, dateFormat),
+                  render: (enc) => <span className="font-mono-num text-xs whitespace-nowrap">{formatDate(enc.encounter_date, dateFormat)}</span>,
+                },
+                {
+                  key: 'patient_name',
+                  header: 'Patient & Doctor',
+                  exportValue: (enc) => `${enc.patient_name} (${enc.patient_code}) | ${enc.doctor_name}`,
+                  render: (enc) => (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => openEncounterDetail(enc.id, false)}
+                        className="text-left font-medium clinic-brand-text hover:underline"
+                      >
+                        {enc.patient_name}
+                      </button>
+                      <p className="text-xs font-mono-num text-slate-500">{enc.patient_code} · {enc.doctor_name}</p>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'chief_complaint',
+                  header: 'Chief Complaint',
+                  exportValue: (enc) => enc.chief_complaint,
+                  render: (enc) => (
                     <button
                       type="button"
-                      onClick={() => handleFinalizeEncounter(enc.id)}
-                      className="text-xs font-medium clinic-brand-text hover:underline"
+                      onClick={() => openEncounterDetail(enc.id, false)}
+                      className="text-left text-slate-800 dark:text-slate-200 hover:underline line-clamp-2 max-w-md"
                     >
-                      {t.clinical.finalizeRecord}
+                      {enc.chief_complaint}
                     </button>
-                  )}
-                  {canConsult && enc.status !== 'draft' && (
+                  ),
+                },
+                {
+                  key: 'prakriti_assessment',
+                  header: 'Prakriti',
+                  exportValue: (enc) => enc.prakriti_assessment || '—',
+                  render: (enc) => <span className="text-xs text-slate-600 dark:text-slate-300">{enc.prakriti_assessment || '—'}</span>,
+                },
+                {
+                  key: 'status',
+                  header: 'Status',
+                  exportValue: (enc) => enc.status,
+                  render: (enc) => (
+                    <span
+                      className={`text-xs font-medium capitalize ${
+                        enc.status === 'draft'
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : enc.status === 'amended'
+                            ? 'text-sky-700 dark:text-sky-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    >
+                      {enc.status}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'actions',
+                  header: 'Actions',
+                  isAction: true,
+                  align: 'right',
+                  render: (enc) => (
+                    <div className="inline-flex items-center justify-end gap-3 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => openEncounterDetail(enc.id, false)}
+                        className="inline-flex items-center gap-1 text-xs font-medium clinic-brand-text hover:underline"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        View
+                      </button>
+                      {canConsult && (
+                        <button
+                          type="button"
+                          onClick={() => openEncounterDetail(enc.id, true)}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-300 hover:underline"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          Edit
+                        </button>
+                      )}
+                      {canConsult && enc.status === 'draft' && (
+                        <button
+                          type="button"
+                          onClick={() => handleFinalizeEncounter(enc.id)}
+                          className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
+                        >
+                          {t.clinical.finalizeRecord}
+                        </button>
+                      )}
+                      {canConsult && enc.status !== 'draft' && (
+                        <button
+                          type="button"
+                          onClick={() => setAmendTarget(enc.id)}
+                          className="text-xs font-medium text-slate-600 dark:text-slate-400 hover:underline"
+                        >
+                          {t.clinical.amendRecord}
+                        </button>
+                      )}
+                    </div>
+                  ),
+                },
+              ]}
+            />
+          </div>
+
+          {selectedEncDetail && (
+            <div className="no-print lg:col-span-5 clinic-card-surface border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5 self-start">
+              <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="font-display font-bold text-base truncate">
+                      {selectedEncDetail.encounter.patient_name}
+                    </h3>
+                    <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                      {editingEncounter ? 'Edit Mode' : 'View Mode'}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[11px] font-semibold capitalize ${
+                        selectedEncDetail.encounter.status === 'draft'
+                          ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300'
+                          : selectedEncDetail.encounter.status === 'amended'
+                            ? 'bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-300'
+                            : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300'
+                      }`}
+                    >
+                      {selectedEncDetail.encounter.status}
+                    </span>
+                  </div>
+                  <p className="text-xs font-mono-num text-slate-500 mt-0.5">
+                    {selectedEncDetail.encounter.patient_code} · {formatDate(selectedEncDetail.encounter.encounter_date, dateFormat)} · {selectedEncDetail.encounter.doctor_name}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {!editingEncounter && canConsult && (
                     <button
                       type="button"
-                      onClick={() => setAmendTarget(enc.id)}
-                      className="text-xs font-medium text-slate-700 dark:text-slate-300 hover:underline"
+                      onClick={startEditSelectedEncounter}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
                     >
-                      {t.clinical.amendRecord}
+                      <Pencil className="w-3.5 h-3.5" />
+                      Edit
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingEncounter(false);
+                      setEditingNoteId(null);
+                      setSelectedEncDetail(null);
+                    }}
+                    className="p-1 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+                    aria-label="Close consultation record"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
-              ),
-            },
-          ]}
-        />
+              </div>
+
+              {loadingEncDetail ? (
+                <p className="text-xs text-slate-500 py-6 text-center">Loading consultation record...</p>
+              ) : editingEncounter ? (
+                <form onSubmit={handleSaveEncounterEdit} className="space-y-3.5 text-xs">
+                  {selectedEncDetail.encounter.status !== 'draft' && (
+                    <div className="p-3 rounded-lg bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 space-y-1.5">
+                      <label className="block font-semibold text-sky-900 dark:text-sky-200">
+                        Reason for Editing Finalized Record (Audit Trail) *
+                      </label>
+                      <input
+                        required
+                        minLength={3}
+                        value={editEncForm.editReason}
+                        onChange={(e) => setEditEncForm({ ...editEncForm, editReason: e.target.value })}
+                        placeholder="e.g. Updated chief complaint wording / added follow-up advice"
+                        className="w-full px-3 py-1.5 text-xs rounded-lg border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-950"
+                      />
+                      <p className="text-[11px] text-sky-800 dark:text-sky-300">
+                        Your update will be saved and automatically logged in the consultation audit history.
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        {t.clinical.chiefComplaint} *
+                      </label>
+                      <textarea
+                        required
+                        rows={2}
+                        value={editEncForm.chiefComplaint}
+                        onChange={(e) => setEditEncForm({ ...editEncForm, chiefComplaint: e.target.value })}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        {t.clinical.prakriti}
+                      </label>
+                      <input
+                        value={editEncForm.prakritiAssessment}
+                        onChange={(e) => setEditEncForm({ ...editEncForm, prakritiAssessment: e.target.value })}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">BP</label>
+                        <input
+                          value={editEncForm.bp}
+                          onChange={(e) => setEditEncForm({ ...editEncForm, bp: e.target.value })}
+                          className="w-full px-2.5 py-2 text-sm font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Pulse</label>
+                        <input
+                          value={editEncForm.pulse}
+                          onChange={(e) => setEditEncForm({ ...editEncForm, pulse: e.target.value })}
+                          className="w-full px-2.5 py-2 text-sm font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Weight (kg)</label>
+                      <input
+                        value={editEncForm.weightKg}
+                        onChange={(e) => setEditEncForm({ ...editEncForm, weightKg: e.target.value })}
+                        className="w-full px-3 py-2 text-sm font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Temp (°F)</label>
+                      <input
+                        value={editEncForm.tempF}
+                        onChange={(e) => setEditEncForm({ ...editEncForm, tempF: e.target.value })}
+                        className="w-full px-3 py-2 text-sm font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Present Illness / History
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={editEncForm.presentIllness}
+                        onChange={(e) => setEditEncForm({ ...editEncForm, presentIllness: e.target.value })}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        {t.clinical.examination}
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={editEncForm.examinationFindings}
+                        onChange={(e) => setEditEncForm({ ...editEncForm, examinationFindings: e.target.value })}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Primary Diagnosis
+                      </label>
+                      <input
+                        value={editEncForm.diagnosisTitle}
+                        onChange={(e) => setEditEncForm({ ...editEncForm, diagnosisTitle: e.target.value })}
+                        placeholder="Diagnosis title"
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Specialty / ICD Term
+                      </label>
+                      <input
+                        value={editEncForm.ayurvedicTerm}
+                        onChange={(e) => setEditEncForm({ ...editEncForm, ayurvedicTerm: e.target.value })}
+                        placeholder="Optional specialty term"
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Clinical Assessment &amp; Treatment Plan
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={editEncForm.treatmentPlan}
+                        onChange={(e) => setEditEncForm({ ...editEncForm, treatmentPlan: e.target.value })}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        {t.clinical.dietaryAdvice}
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={editEncForm.dietaryAdvice}
+                        onChange={(e) => setEditEncForm({ ...editEncForm, dietaryAdvice: e.target.value })}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        {t.clinical.lifestyle}
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={editEncForm.lifestyleRecommendations}
+                        onChange={(e) => setEditEncForm({ ...editEncForm, lifestyleRecommendations: e.target.value })}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        {t.clinical.followUp}
+                      </label>
+                      <input
+                        value={editEncForm.followUpInstructions}
+                        onChange={(e) => setEditEncForm({ ...editEncForm, followUpInstructions: e.target.value })}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        {t.clinical.nextFollowUpDate} ({dateFormat})
+                      </label>
+                      <DateInput
+                        value={editEncForm.nextFollowUpDate}
+                        onChange={(val) => setEditEncForm({ ...editEncForm, nextFollowUpDate: val })}
+                        format={dateFormat}
+                        ariaLabel="Edit Next Follow-Up Date"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-2">
+                    <button
+                      type="submit"
+                      disabled={savingEncounterEdit}
+                      className="clinic-btn-primary px-4 py-2 text-xs font-semibold rounded-lg disabled:opacity-60"
+                    >
+                      {savingEncounterEdit ? 'Saving Changes...' : 'Save Changes'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingEncounterEdit}
+                      onClick={() => setEditingEncounter(false)}
+                      className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="space-y-4 text-xs">
+                  {/* Vitals & Prakriti strip */}
+                  {(() => {
+                    const vitals = parseVitalsSafe(selectedEncDetail.encounter.vitals_json);
+                    return (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                        <div>
+                          <span className="text-slate-500 block">Prakriti</span>
+                          <span className="font-semibold">{selectedEncDetail.encounter.prakriti_assessment || '—'}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block">BP</span>
+                          <span className="font-mono-num font-semibold">{vitals.bp || '—'}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block">Pulse</span>
+                          <span className="font-mono-num font-semibold">{vitals.pulse || '—'}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block">Weight / Temp</span>
+                          <span className="font-mono-num font-semibold">
+                            {[vitals.weight_kg ? `${vitals.weight_kg} kg` : '', vitals.temp_f ? `${vitals.temp_f}°F` : '']
+                              .filter(Boolean)
+                              .join(' · ') || '—'}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  <div className="space-y-2.5">
+                    <div>
+                      <span className="text-slate-500 font-medium block">Chief Complaint</span>
+                      <p className="text-slate-900 dark:text-slate-100 mt-0.5 whitespace-pre-wrap">
+                        {selectedEncDetail.encounter.chief_complaint || '—'}
+                      </p>
+                    </div>
+                    {selectedEncDetail.encounter.present_illness && (
+                      <div>
+                        <span className="text-slate-500 font-medium block">Present Illness</span>
+                        <p className="text-slate-800 dark:text-slate-200 mt-0.5 whitespace-pre-wrap">
+                          {selectedEncDetail.encounter.present_illness}
+                        </p>
+                      </div>
+                    )}
+                    <div>
+                      <span className="text-slate-500 font-medium block">Examination Findings</span>
+                      <p className="text-slate-800 dark:text-slate-200 mt-0.5 whitespace-pre-wrap">
+                        {selectedEncDetail.encounter.examination_findings || '—'}
+                      </p>
+                    </div>
+                    {selectedEncDetail.diagnoses.length > 0 && (
+                      <div>
+                        <span className="text-slate-500 font-medium block">Diagnoses</span>
+                        <ul className="mt-1 space-y-1">
+                          {selectedEncDetail.diagnoses.map((dg: any) => (
+                            <li key={dg.id} className="font-medium text-slate-900 dark:text-slate-100">
+                              {dg.title}
+                              {dg.ayurvedic_term ? <span className="text-slate-500 font-normal"> ({dg.ayurvedic_term})</span> : null}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {selectedEncDetail.encounter.treatment_plan && (
+                      <div>
+                        <span className="text-slate-500 font-medium block">Treatment Plan</span>
+                        <p className="text-slate-800 dark:text-slate-200 mt-0.5 whitespace-pre-wrap">
+                          {selectedEncDetail.encounter.treatment_plan}
+                        </p>
+                      </div>
+                    )}
+                    <div>
+                      <span className="text-slate-500 font-medium block">Dietary Advice</span>
+                      <p className="text-slate-800 dark:text-slate-200 mt-0.5 whitespace-pre-wrap">
+                        {selectedEncDetail.encounter.dietary_advice || '—'}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 font-medium block">Lifestyle Recommendations</span>
+                      <p className="text-slate-800 dark:text-slate-200 mt-0.5 whitespace-pre-wrap">
+                        {selectedEncDetail.encounter.lifestyle_recommendations || '—'}
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                      <div>
+                        <span className="text-slate-500 block">Follow-Up Instructions</span>
+                        <span className="font-medium">{selectedEncDetail.encounter.follow_up_instructions || '—'}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Next Follow-Up Date</span>
+                        <span className="font-mono-num font-semibold">
+                          {selectedEncDetail.encounter.next_follow_up_date
+                            ? formatDate(selectedEncDetail.encounter.next_follow_up_date, dateFormat)
+                            : '—'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Quick Draft Finalize Button */}
+                  {canConsult && selectedEncDetail.encounter.status === 'draft' && (
+                    <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => handleFinalizeEncounter(selectedEncDetail.encounter.id)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {t.clinical.finalizeRecord}
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Clinical Notes & Formal Amendments */}
+                  <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="font-semibold text-slate-800 dark:text-slate-200">
+                        Clinical Notes &amp; Amendments ({selectedEncDetail.notes.length})
+                      </h4>
+                      {canConsult && selectedEncDetail.encounter.status !== 'draft' && (
+                        <button
+                          type="button"
+                          onClick={() => setAmendTarget(selectedEncDetail.encounter.id)}
+                          className="text-[11px] font-semibold clinic-brand-text hover:underline"
+                        >
+                          + Add Amendment
+                        </button>
+                      )}
+                    </div>
+
+                    {selectedEncDetail.notes.length === 0 ? (
+                      <p className="text-[11px] text-slate-500">No amendments or additional notes recorded.</p>
+                    ) : (
+                      <div className="space-y-2">
+                        {selectedEncDetail.notes.map((n: any) => (
+                          <div
+                            key={n.id}
+                            className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5"
+                          >
+                            {editingNoteId === n.id ? (
+                              <form onSubmit={handleSaveNoteEdit} className="space-y-2">
+                                <input
+                                  value={editNoteReason}
+                                  onChange={(e) => setEditNoteReason(e.target.value)}
+                                  placeholder="Amendment reason"
+                                  className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                />
+                                <textarea
+                                  required
+                                  rows={2}
+                                  value={editNoteContent}
+                                  onChange={(e) => setEditNoteContent(e.target.value)}
+                                  className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                />
+                                <div className="flex gap-2">
+                                  <button
+                                    type="submit"
+                                    disabled={savingNoteEdit}
+                                    className="clinic-btn-primary px-3 py-1 text-[11px] font-semibold rounded-md disabled:opacity-60"
+                                  >
+                                    {savingNoteEdit ? 'Saving...' : 'Save Note'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingNoteId(null)}
+                                    className="px-2.5 py-1 text-[11px] rounded-md border border-slate-300 dark:border-slate-700"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              </form>
+                            ) : (
+                              <>
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                    {n.author_name || 'Doctor'} ·{' '}
+                                    <span className="font-mono-num font-normal text-[11px] text-slate-500">
+                                      {formatDateTime(n.created_at, dateFormat)}
+                                    </span>
+                                  </span>
+                                  {canConsult && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingNoteId(n.id);
+                                        setEditNoteReason(String(n.amendment_reason ?? ''));
+                                        setEditNoteContent(String(n.content ?? ''));
+                                      }}
+                                      className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-400 hover:underline"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                      Edit
+                                    </button>
+                                  )}
+                                </div>
+                                {n.amendment_reason && (
+                                  <p className="text-[11px] text-slate-500">
+                                    <strong>Reason:</strong> {n.amendment_reason}
+                                  </p>
+                                )}
+                                <p className="text-slate-800 dark:text-slate-200 whitespace-pre-wrap">{n.content}</p>
+                              </>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     );
   }
