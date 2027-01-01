@@ -47,6 +47,7 @@ import { DateInput } from './DateInput.tsx';
 import { UpcharDeskLogo } from './UpcharDeskLogo.tsx';
 import { DataTable } from './DataTable.tsx';
 import { AppointmentWhatsAppDrawer } from './AppointmentWhatsAppDrawer.tsx';
+import { ThemeLanguageControls } from './ThemeLanguageControls.tsx';
 
 type SectionId =
   | 'dashboard'
@@ -623,24 +624,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
                   <UpcharDeskLogo variant="horizontal" className="h-7 w-auto" />
                 )}
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500">{t.common.languageLabel}</span>
-                <div className="inline-flex p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md">
-                  <button type="button" onClick={() => setLang('en')} className={`px-2 py-0.5 rounded ${lang === 'en' ? 'bg-white dark:bg-slate-700 font-semibold' : ''}`}>EN</button>
-                  <button type="button" onClick={() => setLang('gu')} className={`px-2 py-0.5 rounded ${lang === 'gu' ? 'bg-white dark:bg-slate-700 font-semibold' : ''}`}>ગુ</button>
-                </div>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500">{t.common.themeLabel}</span>
-                <div className="inline-flex p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md">
-                  {(['light', 'dark', 'system'] as const).map((m) => (
-                    <button key={m} type="button" onClick={() => setTheme(m)} className={`px-1.5 py-0.5 rounded capitalize ${theme === m ? 'bg-white dark:bg-slate-700 font-semibold' : ''}`}>
-                      {m[0].toUpperCase()}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="pt-2 flex items-center justify-between gap-2">
                 <span className="truncate font-medium text-slate-700 dark:text-slate-300">{session.user.full_name}</span>
                 <button
                   type="button"
@@ -698,7 +682,8 @@ export const ClinicWorkspace: React.FC<Props> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <ThemeLanguageControls lang={lang} setLang={setLang} theme={theme} setTheme={setTheme} />
             {permissions.includes('appointments.manage') && (
               <button
                 type="button"

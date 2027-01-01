@@ -17,17 +17,19 @@ import { TRANSLATIONS } from '../i18n/translations.ts';
 import { UpcharDeskLogo } from './UpcharDeskLogo.tsx';
 import { DataTable } from './DataTable.tsx';
 import { ClinicQrCodeCard } from './ClinicQrCodeCard.tsx';
+import { ThemeLanguageControls } from './ThemeLanguageControls.tsx';
 import { formatTenDigitPhone } from '../lib/phone.ts';
 
 interface Props {
   session: any;
   lang: Language;
+  setLang: (l: Language) => void;
   theme: 'light' | 'dark' | 'system';
   setTheme: (th: 'light' | 'dark' | 'system') => void;
   onLogout: () => void;
 }
 
-export const SuperAdminPortalView: React.FC<Props> = ({ session, lang, theme, setTheme, onLogout }) => {
+export const SuperAdminPortalView: React.FC<Props> = ({ session, lang, setLang, theme, setTheme, onLogout }) => {
   const t = TRANSLATIONS[lang];
   const [tab, setTab] = useState<'overview' | 'plans' | 'audit'>('overview');
   const [overview, setOverview] = useState<any>(null);
@@ -326,18 +328,7 @@ export const SuperAdminPortalView: React.FC<Props> = ({ session, lang, theme, se
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
-          <div className="hidden md:inline-flex p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md text-xs" role="group" aria-label="Theme mode">
-            {(['light', 'dark', 'system'] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setTheme(m)}
-                className={`px-2 py-1 rounded capitalize ${theme === m ? 'bg-white dark:bg-slate-700 font-semibold' : ''}`}
-              >
-                {m[0].toUpperCase()}
-              </button>
-            ))}
-          </div>
+          <ThemeLanguageControls lang={lang} setLang={setLang} theme={theme} setTheme={setTheme} />
           <button type="button" onClick={onLogout} className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 hover:text-red-600 whitespace-nowrap">
             <LogOut className="w-4 h-4" />
             <span className="hidden sm:inline">{session.user.email} · </span>

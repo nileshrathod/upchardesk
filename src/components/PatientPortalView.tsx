@@ -24,6 +24,7 @@ import type { ClinicPrintBranding } from '../lib/pdf.ts';
 import { PrescriptionPrintModal } from './PrescriptionPrintModal.tsx';
 import { UpcharDeskLogo } from './UpcharDeskLogo.tsx';
 import { DataTable } from './DataTable.tsx';
+import { ThemeLanguageControls } from './ThemeLanguageControls.tsx';
 
 interface Props {
   session: any;
@@ -289,22 +290,7 @@ export const PatientPortalView: React.FC<Props> = ({
           </p>
         </div>
         <div className="flex items-center gap-3 text-xs shrink-0">
-          <div className="hidden sm:inline-flex p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md" role="group" aria-label="Theme mode">
-            {(['light', 'dark', 'system'] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setTheme(m)}
-                className={`px-2 py-1 rounded capitalize ${theme === m ? 'bg-white dark:bg-slate-700 font-semibold' : ''}`}
-              >
-                {m[0].toUpperCase()}
-              </button>
-            ))}
-          </div>
-          <div className="inline-flex p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md">
-            <button type="button" onClick={() => setLang('en')} className={`px-2 py-1 rounded ${lang === 'en' ? 'bg-white dark:bg-slate-700 font-semibold' : ''}`}>EN</button>
-            <button type="button" onClick={() => setLang('gu')} className={`px-2 py-1 rounded ${lang === 'gu' ? 'bg-white dark:bg-slate-700 font-semibold' : ''}`}>ગુ</button>
-          </div>
+          <ThemeLanguageControls lang={lang} setLang={setLang} theme={theme} setTheme={setTheme} />
           <button type="button" onClick={onLogout} className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-red-600 whitespace-nowrap">
             <LogOut className="w-4 h-4" />
             {t.nav.signOut}

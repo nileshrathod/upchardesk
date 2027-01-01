@@ -18,6 +18,7 @@ type ViewMode = 'marketing' | 'auth' | 'workspace';
 export type ThemeMode = 'light' | 'dark' | 'system';
 
 const THEME_STORAGE_KEY = 'upchardesk_theme';
+const LANG_STORAGE_KEY = 'upchardesk_lang';
 const DEFAULT_DOCUMENT_TITLE = 'UpcharDesk — Clinic Management Simplified';
 
 function extractPublicBookingIdFromPath(): string | null {
@@ -38,9 +39,21 @@ function readInitialTheme(): ThemeMode {
   return 'light';
 }
 
+function readInitialLang(): Language {
+  try {
+    const saved = window.localStorage.getItem(LANG_STORAGE_KEY);
+    if (saved === 'en' || saved === 'gu') {
+      return saved;
+    }
+  } catch {
+    // ignore storage restriction
+  }
+  return 'en';
+}
+
 export default function App() {
   const [publicBookingId, setPublicBookingId] = useState<string | null>(() => extractPublicBookingIdFromPath());
-  const [lang, setLangState] = useState<Language>('en');
+  const [lang, setLangState] = useState<Language>(readInitialLang);
   const [theme, setThemeState] = useState<ThemeMode>(readInitialTheme);
   const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>('light');
   const [view, setView] = useState<ViewMode>('marketing');
@@ -161,6 +174,11 @@ export default function App() {
 
   const setLang = (next: Language) => {
     setLangState(next);
+    try {
+      window.localStorage.setItem(LANG_STORAGE_KEY, next);
+    } catch {
+      // ignore storage restriction
+    }
     if (session) {
       apiRequest('/api/auth/language', { method: 'PATCH', body: { language: next } }).catch(() => {});
     }
@@ -171,6 +189,11 @@ export default function App() {
     setSession(me);
     if (me.user?.preferred_language === 'gu' || me.user?.preferred_language === 'en') {
       setLangState(me.user.preferred_language);
+      try {
+        window.localStorage.setItem(LANG_STORAGE_KEY, me.user.preferred_language);
+      } catch {
+        // ignore
+      }
     }
     if (me.activeClinic && me.activeClinic.status === 'onboarding' && me.roleCode === 'clinic_owner') {
       setAuthMode('resume-onboarding');
@@ -230,6 +253,7 @@ export default function App() {
         initialClinicCode={scannedClinicCode}
         resolvedClinic={bootstrap?.resolvedClinic || null}
         lang={lang}
+        setLang={setLang}
         theme={theme}
         resolvedTheme={resolvedTheme}
         setTheme={setTheme}
@@ -256,6 +280,7 @@ export default function App() {
       <SuperAdminPortalView
         session={session}
         lang={lang}
+        setLang={setLang}
         theme={theme}
         setTheme={setTheme}
         onLogout={handleLogout}

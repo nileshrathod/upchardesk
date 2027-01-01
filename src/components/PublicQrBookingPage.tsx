@@ -11,13 +11,12 @@ import {
   ChevronRight,
   MessageSquare,
   Users,
-  Sun,
-  Moon,
 } from 'lucide-react';
 import { applyClinicThemeVars, parseClinicThemeConfig, resetClinicThemeVars } from '../lib/clinicTheme.ts';
 import { formatTenDigitPhone, sanitizeTenDigits } from '../lib/phone.ts';
 import { formatTime12h, formatTimeRange12h } from '../lib/time.ts';
 import { formatDate, normalizeDateFormat } from '../lib/date.ts';
+import { ThemeLanguageControls } from './ThemeLanguageControls.tsx';
 
 interface PublicQrBookingPageProps {
   publicBookingId: string;
@@ -526,32 +525,7 @@ export const PublicQrBookingPage: React.FC<PublicQrBookingPageProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <div className="inline-flex p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg text-xs">
-              <button
-                type="button"
-                onClick={() => setLang('en')}
-                className={`px-2.5 py-1.5 rounded-md font-semibold ${lang === 'en' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white' : 'text-slate-500'}`}
-              >
-                EN
-              </button>
-              <button
-                type="button"
-                onClick={() => setLang('gu')}
-                className={`px-2.5 py-1.5 rounded-md font-semibold ${lang === 'gu' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white' : 'text-slate-500'}`}
-              >
-                ગુ
-              </button>
-            </div>
-            <button
-              type="button"
-              onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
-              aria-label="Toggle theme"
-              className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
-            >
-              {resolvedTheme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-          </div>
+          <ThemeLanguageControls lang={lang} setLang={setLang} theme={theme} setTheme={setTheme} />
         </div>
       </header>
 

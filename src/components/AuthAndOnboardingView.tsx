@@ -8,6 +8,7 @@ import { calculateAgeLabel, getTodayIsoLocal, normalizeDateFormat } from '../lib
 import { UpcharDeskLogo } from './UpcharDeskLogo.tsx';
 import { IndianPhoneInput } from './IndianPhoneInput.tsx';
 import { DateInput } from './DateInput.tsx';
+import { ThemeLanguageControls } from './ThemeLanguageControls.tsx';
 
 interface Props {
   initialMode: 'login' | 'register-clinic' | 'register-patient' | 'resume-onboarding';
@@ -15,6 +16,7 @@ interface Props {
   initialClinicCode?: string;
   resolvedClinic?: Record<string, any> | null;
   lang: Language;
+  setLang: (l: Language) => void;
   theme: 'light' | 'dark' | 'system';
   resolvedTheme?: 'light' | 'dark';
   setTheme: (th: 'light' | 'dark' | 'system') => void;
@@ -39,6 +41,8 @@ export const AuthAndOnboardingView: React.FC<Props> = ({
   initialClinicSlug,
   initialClinicCode,
   resolvedClinic,
+  lang,
+  setLang,
   theme,
   resolvedTheme = 'light',
   setTheme,
@@ -318,20 +322,7 @@ export const AuthAndOnboardingView: React.FC<Props> = ({
           </button>
 
           <div className="flex flex-wrap items-center gap-3">
-            <div className="inline-flex p-1 bg-slate-200/70 dark:bg-slate-900 rounded-lg text-xs" role="group" aria-label="Theme mode">
-              {(['light', 'dark', 'system'] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => setTheme(m)}
-                  className={`px-2 py-1 rounded-md font-medium capitalize transition-colors ${
-                    theme === m ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white' : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {m}
-                </button>
-              ))}
-            </div>
+            <ThemeLanguageControls lang={lang} setLang={setLang} theme={theme} setTheme={setTheme} />
 
             {mode !== 'resume-onboarding' && (
               <div className="inline-flex p-1 bg-slate-200/70 dark:bg-slate-900 rounded-lg text-xs">

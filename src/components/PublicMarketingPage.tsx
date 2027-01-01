@@ -1,24 +1,20 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
   Bell,
   Building2,
   Calendar,
-  Check,
   FileText,
   Globe,
-  Languages,
   LogIn,
-  Monitor,
-  Moon,
   Search,
   Shield,
-  Sun,
 } from 'lucide-react';
 import type { Language } from '../i18n/translations.ts';
 import { TRANSLATIONS } from '../i18n/translations.ts';
 import { resolveClinicLogoUrl } from '../lib/clinicTheme.ts';
 import { formatTenDigitPhone } from '../lib/phone.ts';
+import { ThemeLanguageControls } from './ThemeLanguageControls.tsx';
 import { UpcharDeskLogo } from './UpcharDeskLogo.tsx';
 
 interface Props {
@@ -36,8 +32,6 @@ interface Props {
   onNavigateAuth: (mode: 'login' | 'register-clinic' | 'register-patient', clinicSlug?: string) => void;
 }
 
-type OpenMenu = 'language' | 'theme' | null;
-
 export const PublicMarketingPage: React.FC<Props> = ({
   lang,
   setLang,
@@ -50,27 +44,7 @@ export const PublicMarketingPage: React.FC<Props> = ({
   const t = TRANSLATIONS[lang];
   const isGu = lang === 'gu';
 
-  const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const [clinicQuery, setClinicQuery] = useState('');
-  const menuContainerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!openMenu) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      if (menuContainerRef.current && !menuContainerRef.current.contains(event.target as Node)) {
-        setOpenMenu(null);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpenMenu(null);
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [openMenu]);
 
   const clinics = bootstrap?.clinics ?? [];
   const filteredClinics = useMemo(() => {
@@ -84,23 +58,6 @@ export const PublicMarketingPage: React.FC<Props> = ({
       return haystack.includes(q);
     });
   }, [clinics, clinicQuery]);
-
-  const ActiveThemeIcon = theme === 'dark' ? Moon : theme === 'system' ? Monitor : Sun;
-
-  const themeOptions: Array<{
-    value: 'light' | 'dark' | 'system';
-    label: string;
-    Icon: React.ComponentType<{ className?: string }>;
-  }> = [
-    { value: 'light', label: t.common.light, Icon: Sun },
-    { value: 'dark', label: t.common.dark, Icon: Moon },
-    { value: 'system', label: t.common.system, Icon: Monitor },
-  ];
-
-  const languageOptions: Array<{ value: Language; label: string; badge: string }> = [
-    { value: 'en', label: 'English', badge: 'EN' },
-    { value: 'gu', label: 'ગુજરાતી', badge: 'ગુ' },
-  ];
 
   return (
     <div className="min-h-screen bg-stone-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
@@ -131,129 +88,9 @@ export const PublicMarketingPage: React.FC<Props> = ({
             </a>
           </nav>
 
-          <div ref={menuContainerRef} className="flex items-center gap-2 shrink-0">
-            {/* Language Icon Dropdown */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setOpenMenu((prev) => (prev === 'language' ? null : 'language'))}
-                aria-label={isGu ? 'ભાષા પસંદ કરો' : 'Select language'}
-                title={isGu ? 'ભાષા (Language)' : 'Language'}
-                aria-haspopup="menu"
-                aria-expanded={openMenu === 'language'}
-                className={`w-9 h-9 inline-flex items-center justify-center rounded-lg transition-colors ${
-                  openMenu === 'language'
-                    ? 'bg-emerald-100/80 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <Languages className="w-[18px] h-[18px]" />
-              </button>
-
-              {openMenu === 'language' && (
-                <div
-                  role="menu"
-                  aria-label={isGu ? 'ભાષા' : 'Language'}
-                  className="absolute right-0 mt-2 w-48 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-lg py-2 z-50"
-                >
-                  <p className="px-3.5 pt-1 pb-2 text-[11px] font-semibold tracking-wider uppercase text-slate-500 dark:text-slate-400">
-                    {isGu ? 'ભાષા' : 'Language'}
-                  </p>
-                  <div className="space-y-0.5 px-1.5">
-                    {languageOptions.map((option) => {
-                      const active = lang === option.value;
-                      return (
-                        <button
-                          key={option.value}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={active}
-                          onClick={() => {
-                            setLang(option.value);
-                            setOpenMenu(null);
-                          }}
-                          className={`w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg text-sm transition-colors ${
-                            active
-                              ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white font-medium'
-                              : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2.5">
-                            <span className="w-5 text-center text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                              {option.badge}
-                            </span>
-                            <span>{option.label}</span>
-                          </span>
-                          {active && <Check className="w-4 h-4 text-slate-800 dark:text-slate-100 shrink-0" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Theme Icon Dropdown */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setOpenMenu((prev) => (prev === 'theme' ? null : 'theme'))}
-                aria-label={isGu ? 'થીમ પસંદ કરો' : 'Select theme'}
-                title={isGu ? 'થીમ (Theme)' : 'Theme'}
-                aria-haspopup="menu"
-                aria-expanded={openMenu === 'theme'}
-                className={`w-9 h-9 inline-flex items-center justify-center rounded-lg transition-colors ${
-                  openMenu === 'theme'
-                    ? 'bg-emerald-100/80 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <ActiveThemeIcon className="w-[18px] h-[18px]" />
-              </button>
-
-              {openMenu === 'theme' && (
-                <div
-                  role="menu"
-                  aria-label={isGu ? 'થીમ' : 'Theme'}
-                  className="absolute right-0 mt-2 w-48 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-lg py-2 z-50"
-                >
-                  <p className="px-3.5 pt-1 pb-2 text-[11px] font-semibold tracking-wider uppercase text-slate-500 dark:text-slate-400">
-                    {isGu ? 'થીમ' : 'Theme'}
-                  </p>
-                  <div className="space-y-0.5 px-1.5">
-                    {themeOptions.map(({ value, label, Icon }) => {
-                      const active = theme === value;
-                      return (
-                        <button
-                          key={value}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={active}
-                          onClick={() => {
-                            setTheme(value);
-                            setOpenMenu(null);
-                          }}
-                          className={`w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg text-sm transition-colors ${
-                            active
-                              ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white font-medium'
-                              : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2.5">
-                            <Icon className="w-4 h-4 text-slate-600 dark:text-slate-300 shrink-0" />
-                            <span>{label}</span>
-                          </span>
-                          {active && <Check className="w-4 h-4 text-slate-800 dark:text-slate-100 shrink-0" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="w-px h-5 bg-slate-200 dark:bg-slate-800 mx-0.5" aria-hidden="true" />
-
+          <div className="flex items-center gap-2 shrink-0">
+            <ThemeLanguageControls lang={lang} setLang={setLang} theme={theme} setTheme={setTheme} />
+            <div className="w-px h-5 bg-slate-200 dark:bg-slate-800 mx-0.5 hidden sm:block" aria-hidden="true" />
             <button
               type="button"
               onClick={() => onNavigateAuth('login')}
