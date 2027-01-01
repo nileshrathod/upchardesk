@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import type { WorkerEnv } from '../types.ts';
 import type { AppVariables } from '../middleware/auth.ts';
-import { requireAuth } from '../middleware/auth.ts';
+import { requireAuth, requireSuperAdmin } from '../middleware/auth.ts';
 import {
   generateId,
   generatePublicBookingId,
@@ -490,6 +490,9 @@ const registerClinicSchema = z.object({
 });
 
 authRoutes.post('/api/auth/register-clinic', async (c) => {
+  const superAdmin = requireSuperAdmin(c);
+  if (superAdmin instanceof Response) return superAdmin;
+
   const body = await c.req.json().catch(() => null);
   const parsed = registerClinicSchema.safeParse(body);
   if (!parsed.success) {
@@ -594,12 +597,12 @@ authRoutes.post('/api/auth/register-clinic', async (c) => {
 
   await writeAuditLog(c.env.DB, {
     clinicId,
-    actorUserId: userId,
-    actorRole: 'clinic_owner',
+    actorUserId: superAdmin.user.id,
+    actorRole: 'super_admin',
     action: 'clinic_registered',
     entityType: 'clinic',
     entityId: clinicId,
-    metadata: { planId, slug },
+    metadata: { planId, slug, ownerUserId: userId },
   });
 
   const isDev = (c.env.APP_ENV ?? 'development') !== 'production';

@@ -29,7 +29,7 @@ interface Props {
     announcements: Array<Record<string, any>>;
     appEnv: string;
   } | null;
-  onNavigateAuth: (mode: 'login' | 'register-clinic' | 'register-patient', clinicSlug?: string) => void;
+  onNavigateAuth: (mode: 'login' | 'register-patient', clinicSlug?: string) => void;
 }
 
 export const PublicMarketingPage: React.FC<Props> = ({
@@ -132,10 +132,10 @@ export const PublicMarketingPage: React.FC<Props> = ({
                 </a>
                 <button
                   type="button"
-                  onClick={() => onNavigateAuth('register-clinic')}
+                  onClick={() => onNavigateAuth('register-patient')}
                   className="inline-flex items-center gap-2 px-5 py-3 text-sm font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors whitespace-nowrap"
                 >
-                  {t.hero.primaryCta}
+                  {t.hero.patientCta}
                 </button>
               </div>
             </div>

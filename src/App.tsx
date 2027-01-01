@@ -57,7 +57,7 @@ export default function App() {
   const [theme, setThemeState] = useState<ThemeMode>(readInitialTheme);
   const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>('light');
   const [view, setView] = useState<ViewMode>('marketing');
-  const [authMode, setAuthMode] = useState<'login' | 'register-clinic' | 'register-patient' | 'resume-onboarding'>('login');
+  const [authMode, setAuthMode] = useState<'login' | 'register-patient' | 'resume-onboarding'>('login');
   const [selectedClinicSlug, setSelectedClinicSlug] = useState<string | undefined>(undefined);
   const [scannedClinicCode, setScannedClinicCode] = useState<string | undefined>(undefined);
 

@@ -11,7 +11,7 @@ import { DateInput } from './DateInput.tsx';
 import { ThemeLanguageControls } from './ThemeLanguageControls.tsx';
 
 interface Props {
-  initialMode: 'login' | 'register-clinic' | 'register-patient' | 'resume-onboarding';
+  initialMode: 'login' | 'register-patient' | 'resume-onboarding';
   initialClinicSlug?: string;
   initialClinicCode?: string;
   resolvedClinic?: Record<string, any> | null;
@@ -339,17 +339,6 @@ export const AuthAndOnboardingView: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setMode('register-clinic');
-                    setStep(1);
-                    setError('');
-                  }}
-                  className={`px-3 py-1.5 rounded-md font-medium ${mode === 'register-clinic' ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white' : 'text-slate-600 dark:text-slate-400'}`}
-                >
-                  Register Clinic
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
                     setMode('register-patient');
                     setError('');
                   }}
@@ -523,8 +512,8 @@ export const AuthAndOnboardingView: React.FC<Props> = ({
           );
         })()}
 
-        {/* CLINIC REGISTRATION & 9-STEP ONBOARDING WIZARD */}
-        {(mode === 'register-clinic' || mode === 'resume-onboarding') && (
+        {/* CLINIC ONBOARDING RESUME (Authenticated onboarding clinic owner only; new clinics are onboarded by Super Admin) */}
+        {mode === 'resume-onboarding' && (
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-7">
             <div className="flex items-center justify-between gap-4 pb-5 mb-6 border-b border-slate-200 dark:border-slate-800">
               <div>

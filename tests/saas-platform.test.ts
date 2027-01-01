@@ -147,22 +147,43 @@ describe('UpcharDesk Multi-Clinic Healthcare SaaS — Security, Isolation & Clin
     expect(rxCreate.status).toBe(403);
   });
 
-  it('5. Clinic Registration & Multi-Step Onboarding Wizard creates isolated tenant', async () => {
+  it('5. Clinic Registration & Multi-Step Onboarding Wizard is restricted to Super Admin and creates isolated tenant', async () => {
+    const clinicPayload = {
+      ownerName: 'Dr. Bhavin Trivedi',
+      email: 'bhavin@sanjeevani.example',
+      phone: '+91 98250 77001',
+      password: 'StrongPassword#2026',
+      clinicName: 'Sanjeevani Ayurveda Clinic',
+      city: 'Rajkot',
+      state: 'Gujarat',
+      address: 'Kalawad Road, Rajkot',
+      defaultLanguage: 'gu',
+      planCode: 'starter',
+      legalAccepted: true,
+    };
+
+    // Unauthenticated visitors cannot self-register a clinic
+    const publicAttempt = await req('/api/auth/register-clinic', {
+      method: 'POST',
+      body: clinicPayload,
+    });
+    expect(publicAttempt.status).toBe(401);
+
+    // Non-super-admin clinic doctors cannot register new clinics
+    const doctorToken = await login('dr.mehta@arogyavaidya.example');
+    const doctorAttempt = await req('/api/auth/register-clinic', {
+      method: 'POST',
+      token: doctorToken,
+      body: clinicPayload,
+    });
+    expect(doctorAttempt.status).toBe(403);
+
+    // Platform Super Admin can onboard a new clinic
+    const superAdminToken = await login('superadmin@upchardesk.example');
     const reg = await req('/api/auth/register-clinic', {
       method: 'POST',
-      body: {
-        ownerName: 'Dr. Bhavin Trivedi',
-        email: 'bhavin@sanjeevani.example',
-        phone: '+91 98250 77001',
-        password: 'StrongPassword#2026',
-        clinicName: 'Sanjeevani Ayurveda Clinic',
-        city: 'Rajkot',
-        state: 'Gujarat',
-        address: 'Kalawad Road, Rajkot',
-        defaultLanguage: 'gu',
-        planCode: 'starter',
-        legalAccepted: true,
-      },
+      token: superAdminToken,
+      body: clinicPayload,
     });
     expect(reg.status).toBe(201);
     expect(reg.json.devVerificationCode).toHaveLength(6);
@@ -510,22 +531,62 @@ describe('UpcharDesk Multi-Clinic Healthcare SaaS — Security, Isolation & Clin
       expect(bootJson.plans.length).toBe(3);
       expect(bootJson.clinics.length).toBe(0);
 
-      // Registering a new clinic works against migration-seeded roles & subscription_plans
-      const regRes = await workerApp.fetch(
+      // Public self-registration of clinics is blocked on production DB (401)
+      const publicRegRes = await workerApp.fetch(
         new Request('https://upchardesk.example.workers.dev/api/auth/register-clinic', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            clinicName: 'Fresh Production Clinic',
+            clinicName: 'Unauthorized Public Clinic',
+            city: 'Surat',
+            state: 'Gujarat',
+            address: '101 Ring Road, Surat',
+            phone: '9825099887',
+            ownerName: 'Dr. Unauth',
+            email: 'unauth@freshclinic.example',
+            password: 'StrongPassword#2026',
+            planCode: 'starter',
+            legalAccepted: true,
+          }),
+        }),
+        prodEnv
+      );
+      expect(publicRegRes.status).toBe(401);
+
+      // Once Super Admin is initialized, Super Admin can create clinics against migration-seeded roles & plans
+      const bootAdminRes = await workerApp.fetch(
+        new Request('https://upchardesk.example.workers.dev/api/auth/setup-super-admin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName: 'Platform Owner',
+            email: 'owner@upchardesk.example',
+            password: 'SuperAdminPassword#2026',
+          }),
+        }),
+        prodEnv
+      );
+      expect(bootAdminRes.status).toBe(201);
+      const bootAdminJson = (await bootAdminRes.json()) as any;
+      expect(bootAdminJson.token).toBeTruthy();
+
+      const regRes = await workerApp.fetch(
+        new Request('https://upchardesk.example.workers.dev/api/superadmin/clinics', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${bootAdminJson.token}`,
+          },
+          body: JSON.stringify({
+            name: 'Fresh Production Clinic',
             city: 'Surat',
             state: 'Gujarat',
             address: '101 Ring Road, Surat',
             phone: '9825099887',
             ownerName: 'Dr. Production Owner',
-            email: 'owner@freshclinic.example',
-            password: 'StrongPassword#2026',
+            ownerEmail: 'owner@freshclinic.example',
+            ownerPassword: 'StrongPassword#2026',
             planCode: 'starter',
-            legalAccepted: true,
           }),
         }),
         prodEnv
