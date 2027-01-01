@@ -1046,5 +1046,87 @@ describe('UpcharDesk Multi-Clinic Healthcare SaaS — Security, Isolation & Clin
     });
     expect(lateNightBook.status).toBe(409);
   });
+
+  it('20. Duplicate patient registration is blocked (409) and patient deletion enforces RBAC, clinic isolation & clean IDs', async () => {
+    const clinicAToken = await login('dr.mehta@arogyavaidya.example');
+    const recAToken = await login('reception@arogyavaidya.example');
+    const clinicBToken = await login('dr.joshi@prakritikendra.example');
+
+    // First registration succeeds
+    const first = await req('/api/patients', {
+      method: 'POST',
+      token: clinicAToken,
+      body: {
+        fullName: 'Suchi Rathod',
+        phone: '+91 98258 99769',
+        dateOfBirth: '2020-12-12',
+      },
+    });
+    expect(first.status).toBe(201);
+    const firstId = first.json.id;
+
+    // Duplicate exact patient (same name + mobile, even with different spacing/case) -> 409 Conflict
+    const dup = await req('/api/patients', {
+      method: 'POST',
+      token: clinicAToken,
+      body: {
+        fullName: '  suchi   rathod ',
+        phone: '9825899769',
+        dateOfBirth: '2020-12-12',
+      },
+    });
+    expect(dup.status).toBe(409);
+    expect(dup.json.existingPatient?.id).toBe(firstId);
+
+    // Different family member sharing same mobile number is still allowed
+    const family = await req('/api/patients', {
+      method: 'POST',
+      token: clinicAToken,
+      body: {
+        fullName: 'Nilesh Rathod',
+        phone: '9825899769',
+      },
+    });
+    expect(family.status).toBe(201);
+
+    // RBAC: Receptionist cannot delete patient records (403)
+    const recDel = await req(`/api/patients/${firstId}`, {
+      method: 'DELETE',
+      token: recAToken,
+    });
+    expect(recDel.status).toBe(403);
+
+    // Tenant Isolation: Clinic B cannot delete Clinic A's patient (404)
+    const crossDel = await req(`/api/patients/${firstId}`, {
+      method: 'DELETE',
+      token: clinicBToken,
+    });
+    expect(crossDel.status).toBe(404);
+
+    // Clinic A Owner can delete the patient (200)
+    const ownerDel = await req(`/api/patients/${firstId}`, {
+      method: 'DELETE',
+      token: clinicAToken,
+    });
+    expect(ownerDel.status).toBe(200);
+    expect(ownerDel.json.ok).toBe(true);
+
+    // Deleted patient is no longer found
+    const afterDel = await req(`/api/patients/${firstId}`, { token: clinicAToken });
+    expect(afterDel.status).toBe(404);
+
+    // Creating another patient after deletion succeeds without patient_code UNIQUE collision
+    const nextPat = await req('/api/patients', {
+      method: 'POST',
+      token: clinicAToken,
+      body: {
+        fullName: 'Post Delete Patient',
+        phone: '9825899770',
+      },
+    });
+    expect(nextPat.status).toBe(201);
+    expect(nextPat.json.patientCode).not.toBe(family.json.patientCode);
+  });
 });
+
 

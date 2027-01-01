@@ -18,6 +18,7 @@ import type { Language } from '../i18n/translations.ts';
 import { TRANSLATIONS } from '../i18n/translations.ts';
 import { parseClinicThemeConfig, resolveClinicLogoUrl } from '../lib/clinicTheme.ts';
 import { formatTenDigitPhone } from '../lib/phone.ts';
+import { formatTime12h, formatTimeRange12h } from '../lib/time.ts';
 import type { ClinicPrintBranding } from '../lib/pdf.ts';
 import { PrescriptionPrintModal } from './PrescriptionPrintModal.tsx';
 import { UpcharDeskLogo } from './UpcharDeskLogo.tsx';
@@ -197,7 +198,7 @@ export const PatientPortalView: React.FC<Props> = ({
       });
       setStartTime('');
       setReason('');
-      showMsg(`Appointment booked for ${date} at ${startTime}.`);
+      showMsg(`Appointment booked for ${date} at ${formatTime12h(startTime)}.`);
       await load();
       await loadDoctorCalendar(doctorId, calMonth);
     } catch (err: any) {
@@ -446,7 +447,7 @@ export const PatientPortalView: React.FC<Props> = ({
                           day.status === 'closed'
                             ? `Doctor unavailable: ${day.note || 'Closed'}`
                             : isBookable
-                              ? `${day.availableCount} slot(s) open · ${day.windows.map((w) => `${w.startTime}-${w.endTime}`).join(', ')}`
+                              ? `${day.availableCount} slot(s) open · ${day.windows.map((w) => formatTimeRange12h(w.startTime, w.endTime)).join(', ')}`
                               : day.status === 'full'
                                 ? 'All slots booked'
                                 : 'Doctor not scheduled on this day'
@@ -481,8 +482,8 @@ export const PatientPortalView: React.FC<Props> = ({
                   {date ? `Available Timings on ${date}` : 'Select an available green date above'}
                 </p>
                 {slotWindows.length > 0 && (
-                  <span className="text-[11px] font-mono-num text-slate-500">
-                    OPD: {slotWindows.map((w) => `${w.startTime}–${w.endTime}`).join(' & ')}
+                  <span className="text-[11px] font-mono-num text-slate-500 text-right">
+                    OPD: {slotWindows.map((w) => formatTimeRange12h(w.startTime, w.endTime)).join(' & ')}
                   </span>
                 )}
               </div>
@@ -507,13 +508,13 @@ export const PatientPortalView: React.FC<Props> = ({
                       key={sl.startTime}
                       type="button"
                       onClick={() => setStartTime(sl.startTime)}
-                      className={`px-3 py-1.5 text-xs font-mono-num rounded-lg border transition-colors ${
+                      className={`px-3 py-1.5 text-xs font-mono-num whitespace-nowrap rounded-lg border transition-colors ${
                         startTime === sl.startTime
                           ? 'clinic-btn-primary border-transparent font-semibold'
                           : 'border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
                       }`}
                     >
-                      {sl.startTime}–{sl.endTime}
+                      {formatTimeRange12h(sl.startTime, sl.endTime)}
                     </button>
                   ))}
                 </div>
@@ -538,7 +539,7 @@ export const PatientPortalView: React.FC<Props> = ({
               {bookingBusy
                 ? 'Booking Slot...'
                 : startTime
-                  ? `Confirm Slot (${date} at ${startTime})`
+                  ? `Confirm Slot (${date} at ${formatTime12h(startTime)})`
                   : 'Select an Available Time Slot'}
             </button>
           </form>
@@ -707,10 +708,10 @@ export const PatientPortalView: React.FC<Props> = ({
                 {
                   key: 'appointment_date',
                   header: 'Date & Time',
-                  exportValue: (a) => `${a.appointment_date} ${a.start_time}-${a.end_time}`,
+                  exportValue: (a) => `${a.appointment_date} ${formatTimeRange12h(a.start_time, a.end_time, ' - ')}`,
                   render: (a) => (
                     <span className="font-mono-num text-xs font-semibold">
-                      {a.appointment_date} · {a.start_time}–{a.end_time}
+                      {a.appointment_date} · {formatTimeRange12h(a.start_time, a.end_time)}
                     </span>
                   ),
                 },

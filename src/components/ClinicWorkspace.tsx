@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   Users,
@@ -24,6 +24,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import type { Language } from '../i18n/translations.ts';
@@ -31,6 +32,7 @@ import { TRANSLATIONS } from '../i18n/translations.ts';
 import { parseClinicThemeConfig, resolveClinicLogoUrl } from '../lib/clinicTheme.ts';
 import type { ClinicPrintBranding } from '../lib/pdf.ts';
 import { formatTenDigitPhone, toCanonicalIndianPhone } from '../lib/phone.ts';
+import { formatTime12h, formatTimeRange12h } from '../lib/time.ts';
 import { ClinicClinicalPanels } from './ClinicClinicalPanels.tsx';
 import { ClinicAdminPanels } from './ClinicAdminPanels.tsx';
 import { DoctorAvailabilityPanel } from './DoctorAvailabilityPanel.tsx';
@@ -141,8 +143,15 @@ export const ClinicWorkspace: React.FC<Props> = ({
   const [loadingCheckedReport, setLoadingCheckedReport] = useState(false);
 
   // Patients state
+  const canDeletePatients =
+    permissions.includes('patients.manage') &&
+    ['clinic_owner', 'clinic_admin', 'doctor'].includes(session.roleCode ?? '');
   const [patients, setPatients] = useState<any[]>([]);
   const [showNewPatient, setShowNewPatient] = useState(false);
+  const [savingPatient, setSavingPatient] = useState(false);
+  const savingPatientRef = useRef(false);
+  const [deletePatientTarget, setDeletePatientTarget] = useState<any>(null);
+  const [deletingPatient, setDeletingPatient] = useState(false);
   const [duplicateHits, setDuplicateHits] = useState<any[]>([]);
   const [selectedPatient, setSelectedPatient] = useState<any>(null);
   const [patForm, setPatForm] = useState({
@@ -414,15 +423,19 @@ export const ClinicWorkspace: React.FC<Props> = ({
 
   const handleCreatePatient = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingPatientRef.current) return;
     if (patForm.phone.length !== 10) {
       showToast('Please enter a valid 10-digit mobile number after +91.', true);
       return;
     }
+    savingPatientRef.current = true;
+    setSavingPatient(true);
     try {
       const res = await apiRequest<{ patientCode: string }>('/api/patients', {
         method: 'POST',
         body: {
           ...patForm,
+          fullName: patForm.fullName.trim(),
           phone: toCanonicalIndianPhone(patForm.phone),
         },
       });
@@ -445,6 +458,30 @@ export const ClinicWorkspace: React.FC<Props> = ({
       loadPatients();
     } catch (err: any) {
       showToast(err.message, true);
+    } finally {
+      savingPatientRef.current = false;
+      setSavingPatient(false);
+    }
+  };
+
+  const handleConfirmDeletePatient = async () => {
+    if (!deletePatientTarget || deletingPatient) return;
+    setDeletingPatient(true);
+    try {
+      await apiRequest(`/api/patients/${deletePatientTarget.id}`, {
+        method: 'DELETE',
+      });
+      if (selectedPatient?.patient?.id === deletePatientTarget.id) {
+        setSelectedPatient(null);
+      }
+      showToast(`Patient ${deletePatientTarget.full_name} (${deletePatientTarget.patient_code}) deleted.`);
+      setDeletePatientTarget(null);
+      loadPatients();
+      loadDashboard();
+    } catch (err: any) {
+      showToast(err.message, true);
+    } finally {
+      setDeletingPatient(false);
     }
   };
 
@@ -801,10 +838,10 @@ export const ClinicWorkspace: React.FC<Props> = ({
                       {
                         key: 'start_time',
                         header: 'Time / Ref',
-                        exportValue: (a) => `${a.start_time}-${a.end_time} (Token #${a.queue_number || '-'} / ${a.booking_reference || ''})`,
+                        exportValue: (a) => `${formatTimeRange12h(a.start_time, a.end_time, ' - ')} (Token #${a.queue_number || '-'} / ${a.booking_reference || ''})`,
                         render: (a) => (
                           <div className="font-mono-num text-xs">
-                            <p className="font-semibold">{a.start_time}–{a.end_time}</p>
+                            <p className="font-semibold">{formatTimeRange12h(a.start_time, a.end_time)}</p>
                             <p className="text-slate-500">
                               Token #{a.queue_number || '—'}
                               {a.booking_source === 'qr_public_booking' ? ' · QR' : ''}
@@ -1107,11 +1144,11 @@ export const ClinicWorkspace: React.FC<Props> = ({
                             {
                               key: 'appointment_date',
                               header: 'Date & Time',
-                              exportValue: (r) => `${r.appointment_date} ${r.start_time}-${r.end_time}`,
+                              exportValue: (r) => `${r.appointment_date} ${formatTimeRange12h(r.start_time, r.end_time, ' - ')}`,
                               render: (r) => (
                                 <div className="font-mono-num text-xs">
                                   <p className="font-semibold">{r.appointment_date}</p>
-                                  <p className="text-slate-500">{r.start_time}–{r.end_time}</p>
+                                  <p className="text-slate-500">{formatTimeRange12h(r.start_time, r.end_time)}</p>
                                 </div>
                               ),
                             },
@@ -1256,8 +1293,21 @@ export const ClinicWorkspace: React.FC<Props> = ({
                     <span>Patient explicitly opted in to WhatsApp appointment/medicine notifications</span>
                   </label>
                   <div className="flex gap-2">
-                    <button type="submit" className="clinic-btn-primary px-5 py-2 text-sm font-semibold rounded-lg">Save Patient</button>
-                    <button type="button" onClick={() => setShowNewPatient(false)} className="px-4 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700">Cancel</button>
+                    <button
+                      type="submit"
+                      disabled={savingPatient}
+                      className="clinic-btn-primary px-5 py-2 text-sm font-semibold rounded-lg disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
+                      {savingPatient ? 'Saving Patient...' : 'Save Patient'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingPatient}
+                      onClick={() => setShowNewPatient(false)}
+                      className="px-4 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
                   </div>
                 </form>
               )}
@@ -1315,17 +1365,30 @@ export const ClinicWorkspace: React.FC<Props> = ({
                       },
                       {
                         key: 'actions',
-                        header: 'Details',
+                        header: 'Actions',
                         isAction: true,
                         align: 'right',
                         render: (p) => (
-                          <button
-                            type="button"
-                            onClick={() => openPatientDetail(p.id)}
-                            className="text-xs font-medium clinic-brand-text hover:underline whitespace-nowrap"
-                          >
-                            Open Record
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-3">
+                            <button
+                              type="button"
+                              onClick={() => openPatientDetail(p.id)}
+                              className="text-xs font-medium clinic-brand-text hover:underline whitespace-nowrap"
+                            >
+                              Open Record
+                            </button>
+                            {canDeletePatients && (
+                              <button
+                                type="button"
+                                onClick={() => setDeletePatientTarget(p)}
+                                title={`Delete ${p.full_name}`}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-red-600 dark:text-red-400 hover:underline whitespace-nowrap"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                Delete
+                              </button>
+                            )}
+                          </div>
                         ),
                       },
                     ]}
@@ -1341,9 +1404,21 @@ export const ClinicWorkspace: React.FC<Props> = ({
                           {selectedPatient.patient.patient_code} · {formatTenDigitPhone(selectedPatient.patient.phone)}
                         </p>
                       </div>
-                      <button type="button" onClick={() => setSelectedPatient(null)} className="p-1 text-slate-500">
-                        <X className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        {canDeletePatients && (
+                          <button
+                            type="button"
+                            onClick={() => setDeletePatientTarget(selectedPatient.patient)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Delete
+                          </button>
+                        )}
+                        <button type="button" onClick={() => setSelectedPatient(null)} className="p-1 text-slate-500">
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
 
                     {selectedPatient.canSeeClinical ? (
@@ -1578,7 +1653,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
                                     : day.status === 'closed'
                                       ? `Doctor unavailable: ${day.note || 'Off / Leave'}`
                                       : isBookable
-                                        ? `${day.availableCount} slot(s) open · ${day.windows.map((w) => `${w.startTime}-${w.endTime}`).join(', ')}`
+                                        ? `${day.availableCount} slot(s) open · ${day.windows.map((w) => formatTimeRange12h(w.startTime, w.endTime)).join(', ')}`
                                         : day.status === 'full'
                                           ? 'All slots booked'
                                           : 'Doctor not scheduled on this day'
@@ -1619,8 +1694,8 @@ export const ClinicWorkspace: React.FC<Props> = ({
                               : t.appointments.availableSlots}
                           </p>
                           {slotWindows.length > 0 && (
-                            <span className="text-[11px] font-mono-num text-slate-500">
-                              OPD: {slotWindows.map((w) => `${w.startTime}–${w.endTime}`).join(' & ')}
+                            <span className="text-[11px] font-mono-num text-slate-500 text-right">
+                              OPD: {slotWindows.map((w) => formatTimeRange12h(w.startTime, w.endTime)).join(' & ')}
                             </span>
                           )}
                         </div>
@@ -1649,7 +1724,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
                                 type="button"
                                 disabled={!sl.available}
                                 onClick={() => setBookForm({ ...bookForm, startTime: sl.startTime })}
-                                className={`px-3 py-1.5 text-xs font-mono-num rounded-lg border transition-colors ${
+                                className={`px-3 py-1.5 text-xs font-mono-num whitespace-nowrap rounded-lg border transition-colors ${
                                   bookForm.startTime === sl.startTime
                                     ? 'clinic-btn-primary border-transparent'
                                     : sl.available
@@ -1657,7 +1732,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
                                       : 'opacity-35 line-through cursor-not-allowed border-slate-200 dark:border-slate-800'
                                 }`}
                               >
-                                {sl.startTime}
+                                {formatTime12h(sl.startTime)}
                               </button>
                             ))}
                           </div>
@@ -1706,10 +1781,10 @@ export const ClinicWorkspace: React.FC<Props> = ({
                   {
                     key: 'appointment_date',
                     header: 'Date / Time / Ref',
-                    exportValue: (a) => `${a.appointment_date} ${a.start_time}-${a.end_time} (${a.booking_reference || ''})`,
+                    exportValue: (a) => `${a.appointment_date} ${formatTimeRange12h(a.start_time, a.end_time, ' - ')} (${a.booking_reference || ''})`,
                     render: (a) => (
                       <div className="font-mono-num text-xs">
-                        <p>{a.appointment_date} · {a.start_time}–{a.end_time}</p>
+                        <p>{a.appointment_date} · {formatTimeRange12h(a.start_time, a.end_time)}</p>
                         <p className="text-[11px] text-slate-500">
                           {a.booking_reference || '—'}
                           {a.booking_source === 'qr_public_booking' ? ' · QR Booking' : ''}
@@ -1876,7 +1951,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
                   Cancel Appointment
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  {cancelTarget.patient_name} · {cancelTarget.appointment_date} {cancelTarget.start_time}
+                  {cancelTarget.patient_name} · {cancelTarget.appointment_date} {formatTime12h(cancelTarget.start_time)}
                 </p>
               </div>
               <button type="button" onClick={() => setCancelTarget(null)} className="p-1 text-slate-400 hover:text-slate-700">
@@ -1916,6 +1991,58 @@ export const ClinicWorkspace: React.FC<Props> = ({
           </form>
         </div>
       )}
+      {/* Inline Patient Deletion Confirmation Modal (no window.confirm) */}
+      {deletePatientTarget && (
+        <div className="no-print fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md clinic-card-surface border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-xl">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5">
+                <div className="p-2 rounded-lg bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400">
+                  <Trash2 className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-base font-display font-bold text-red-700 dark:text-red-400">
+                    Delete Patient Record
+                  </h3>
+                  <p className="text-xs font-mono-num text-slate-500 mt-0.5">
+                    {deletePatientTarget.full_name} · {deletePatientTarget.patient_code} · {formatTenDigitPhone(deletePatientTarget.phone)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={deletingPatient}
+                onClick={() => setDeletePatientTarget(null)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              This permanently removes this patient and any linked appointments, consultations, or prescriptions under this record from your clinic. This action cannot be undone.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deletingPatient}
+                onClick={() => setDeletePatientTarget(null)}
+                className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingPatient}
+                onClick={handleConfirmDeletePatient}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-700 text-white disabled:opacity-60"
+              >
+                {deletingPatient ? 'Deleting...' : 'Confirm Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* WhatsApp Communication Timeline & Check-In Drawer */}
       {timelineApptId && (
         <AppointmentWhatsAppDrawer

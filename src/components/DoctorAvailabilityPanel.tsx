@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { formatTenDigitPhone } from '../lib/phone.ts';
+import { formatTime12h, formatTimeRange12h } from '../lib/time.ts';
 import type { ClinicPrintBranding } from '../lib/pdf.ts';
 import { DataTable } from './DataTable.tsx';
 
@@ -242,7 +243,7 @@ export const DoctorAvailabilityPanel: React.FC<Props> = ({ session, branding, on
     for (const day of DAY_NAMES) {
       for (const s of weeklyMap[day.idx] || []) {
         if (s.endTime <= s.startTime) {
-          onFeedback(`${day.label}: End time (${s.endTime}) must be after start time (${s.startTime}).`, true);
+          onFeedback(`${day.label}: End time (${formatTime12h(s.endTime)}) must be after start time (${formatTime12h(s.startTime)}).`, true);
           return;
         }
         sessions.push({
@@ -295,7 +296,7 @@ export const DoctorAvailabilityPanel: React.FC<Props> = ({ session, branding, on
     }
     for (const s of customSessions) {
       if (s.endTime <= s.startTime) {
-        onFeedback(`End time (${s.endTime}) must be after start time (${s.startTime}).`, true);
+        onFeedback(`End time (${formatTime12h(s.endTime)}) must be after start time (${formatTime12h(s.startTime)}).`, true);
         return;
       }
     }
@@ -707,7 +708,7 @@ export const DoctorAvailabilityPanel: React.FC<Props> = ({ session, branding, on
                         day.status === 'closed'
                           ? `Unavailable: ${day.note || 'Closed'}`
                           : day.windows.length > 0
-                            ? `${day.availableCount}/${day.totalCount} slots (${day.windows.map((w) => `${w.startTime}-${w.endTime}`).join(', ')})`
+                            ? `${day.availableCount}/${day.totalCount} slots (${day.windows.map((w) => formatTimeRange12h(w.startTime, w.endTime)).join(', ')})`
                             : 'Not scheduled'
                       }
                       className={`h-16 p-1.5 rounded-lg border text-left flex flex-col justify-between transition-all ${statusTone} ${
@@ -1033,7 +1034,7 @@ export const DoctorAvailabilityPanel: React.FC<Props> = ({ session, branding, on
                     </div>
                     <div className="text-right font-mono-num">
                       <p className="font-semibold text-red-700 dark:text-red-400">
-                        {a.start_time}–{a.end_time}
+                        {formatTimeRange12h(a.start_time, a.end_time)}
                       </p>
                       <p className="text-[11px] text-slate-500">{a.status}</p>
                     </div>
@@ -1080,10 +1081,10 @@ export const DoctorAvailabilityPanel: React.FC<Props> = ({ session, branding, on
           {
             key: 'timing',
             header: 'Time Window',
-            exportValue: (ex) => (ex.start_time && ex.end_time ? `${ex.start_time}-${ex.end_time}` : 'Full Day'),
+            exportValue: (ex) => (ex.start_time && ex.end_time ? formatTimeRange12h(ex.start_time, ex.end_time, ' - ') : 'Full Day'),
             render: (ex) => (
               <span className="font-mono-num text-xs">
-                {ex.start_time && ex.end_time ? `${ex.start_time}–${ex.end_time}` : 'Full Day'}
+                {ex.start_time && ex.end_time ? formatTimeRange12h(ex.start_time, ex.end_time) : 'Full Day'}
               </span>
             ),
           },

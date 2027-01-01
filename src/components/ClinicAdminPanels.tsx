@@ -29,6 +29,7 @@ import {
 } from '../lib/clinicTheme.ts';
 import type { ClinicThemeConfig, PaletteColors } from '../lib/clinicTheme.ts';
 import { formatTenDigitPhone, toCanonicalIndianPhone } from '../lib/phone.ts';
+import { formatTimeRange12h } from '../lib/time.ts';
 import { UpcharDeskLogo, UpcharDeskPrintLogo } from './UpcharDeskLogo.tsx';
 import { LogoCropperModal } from './LogoCropperModal.tsx';
 import { DataTable } from './DataTable.tsx';
@@ -989,11 +990,11 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
                 {
                   key: 'appointment_date',
                   header: 'Date & Time',
-                  exportValue: (r) => `${r.appointment_date} ${r.start_time}-${r.end_time}`,
+                  exportValue: (r) => `${r.appointment_date} ${formatTimeRange12h(r.start_time, r.end_time, ' - ')}`,
                   render: (r) => (
                     <div className="font-mono-num text-xs">
                       <p className="font-semibold">{r.appointment_date}</p>
-                      <p className="text-slate-500">{r.start_time}–{r.end_time}</p>
+                      <p className="text-slate-500">{formatTimeRange12h(r.start_time, r.end_time)}</p>
                     </div>
                   ),
                 },

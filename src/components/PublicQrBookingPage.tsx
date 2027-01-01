@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { applyClinicThemeVars, parseClinicThemeConfig, resetClinicThemeVars } from '../lib/clinicTheme.ts';
 import { formatTenDigitPhone, sanitizeTenDigits } from '../lib/phone.ts';
+import { formatTime12h, formatTimeRange12h } from '../lib/time.ts';
 
 interface PublicQrBookingPageProps {
   publicBookingId: string;
@@ -615,7 +616,7 @@ export const PublicQrBookingPage: React.FC<PublicQrBookingPageProps> = ({
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="text-slate-500">Date &amp; Time</span>
                 <span className="font-mono-num font-semibold">
-                  {bookingResult.appointmentDate} · {bookingResult.startTime}–{bookingResult.endTime}
+                  {bookingResult.appointmentDate} · {formatTimeRange12h(bookingResult.startTime, bookingResult.endTime)}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2 text-xs">
@@ -857,7 +858,7 @@ export const PublicQrBookingPage: React.FC<PublicQrBookingPageProps> = ({
                         type="button"
                         disabled={!sl.available}
                         onClick={() => setSelectedStartTime(sl.startTime)}
-                        className={`min-h-[44px] px-2.5 py-2 rounded-xl text-xs font-mono-num font-semibold border transition-colors ${
+                        className={`min-h-[44px] px-2 py-2 rounded-xl text-xs font-mono-num font-semibold whitespace-nowrap border transition-colors ${
                           selected
                             ? 'clinic-btn-primary border-transparent'
                             : sl.available
@@ -865,7 +866,7 @@ export const PublicQrBookingPage: React.FC<PublicQrBookingPageProps> = ({
                               : 'border-slate-200 dark:border-slate-800 text-slate-400 line-through opacity-40 cursor-not-allowed'
                         }`}
                       >
-                        {sl.startTime}
+                        {formatTime12h(sl.startTime)}
                       </button>
                     );
                   })}

@@ -151,45 +151,95 @@ patientRoutes.post('/api/patients', async (c) => {
     }
   }
 
-  const countRow = await c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM patients WHERE clinic_id = ?`)
-    .bind(clinicId)
-    .first<{ cnt: number }>();
-  const seq = String((countRow?.cnt ?? 0) + 1).padStart(4, '0');
-  const patientCode = `PT-${new Date().getUTCFullYear()}-${seq}`;
-  const patientId = generateId('pat');
-
+  const cleanFullName = d.fullName.trim().replace(/\s+/g, ' ');
   const phoneNorm = normalizeIndianPhone(d.phone) ?? '';
-  const formattedPhone = phoneNorm ? formatIndianPhoneDisplay(phoneNorm) : d.phone;
+  const formattedPhone = phoneNorm ? formatIndianPhoneDisplay(phoneNorm) : d.phone.trim();
 
-  await c.env.DB.prepare(
-    `INSERT INTO patients
-     (id, clinic_id, patient_code, full_name, date_of_birth, gender, phone, phone_normalized, email, address,
-      preferred_language, emergency_contact_name, emergency_contact_phone,
-      allergies, existing_conditions, medical_surgical_history, current_medicines, family_history, assigned_doctor_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  // Prevent accidental duplicate registrations (same clinic + same name + same mobile number)
+  const exactDuplicate = await c.env.DB.prepare(
+    `SELECT id, patient_code, full_name
+     FROM patients
+     WHERE clinic_id = ? AND status = 'active'
+       AND LOWER(TRIM(full_name)) = LOWER(?)
+       AND ((? != '' AND phone_normalized = ?) OR phone = ?)
+     LIMIT 1`
   )
-    .bind(
-      patientId,
-      clinicId,
-      patientCode,
-      d.fullName,
-      d.dateOfBirth,
-      d.gender,
-      formattedPhone,
-      phoneNorm,
-      d.email,
-      d.address,
-      d.preferredLanguage,
-      d.emergencyContactName,
-      d.emergencyContactPhone,
-      d.allergies,
-      d.existingConditions,
-      d.medicalSurgicalHistory,
-      d.currentMedicines,
-      d.familyHistory,
-      assignedDoctorId
-    )
-    .run();
+    .bind(clinicId, cleanFullName, phoneNorm, phoneNorm, formattedPhone)
+    .first<{ id: string; patient_code: string; full_name: string }>();
+
+  if (exactDuplicate) {
+    return c.json(
+      {
+        error: `Patient "${exactDuplicate.full_name}" is already registered with this mobile number (${exactDuplicate.patient_code}). Duplicate entry was prevented.`,
+        existingPatient: {
+          id: exactDuplicate.id,
+          patientCode: exactDuplicate.patient_code,
+          fullName: exactDuplicate.full_name,
+        },
+      },
+      409
+    );
+  }
+
+  // Generate collision-free patient_code using highest existing sequence for the year (safe after deletions)
+  const year = new Date().getUTCFullYear();
+  const codePrefix = `PT-${year}-`;
+  const lastCodeRow = await c.env.DB.prepare(
+    `SELECT patient_code FROM patients
+     WHERE clinic_id = ? AND patient_code LIKE ?
+     ORDER BY LENGTH(patient_code) DESC, patient_code DESC
+     LIMIT 1`
+  )
+    .bind(clinicId, `${codePrefix}%`)
+    .first<{ patient_code: string }>();
+
+  const lastSeq = lastCodeRow
+    ? Number.parseInt(lastCodeRow.patient_code.slice(codePrefix.length), 10) || 0
+    : 0;
+
+  const patientId = generateId('pat');
+  let patientCode = `${codePrefix}${String(lastSeq + 1).padStart(4, '0')}`;
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    patientCode = `${codePrefix}${String(lastSeq + 1 + attempt).padStart(4, '0')}`;
+    try {
+      await c.env.DB.prepare(
+        `INSERT INTO patients
+         (id, clinic_id, patient_code, full_name, date_of_birth, gender, phone, phone_normalized, email, address,
+          preferred_language, emergency_contact_name, emergency_contact_phone,
+          allergies, existing_conditions, medical_surgical_history, current_medicines, family_history, assigned_doctor_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          patientId,
+          clinicId,
+          patientCode,
+          cleanFullName,
+          d.dateOfBirth,
+          d.gender,
+          formattedPhone,
+          phoneNorm,
+          d.email,
+          d.address,
+          d.preferredLanguage,
+          d.emergencyContactName,
+          d.emergencyContactPhone,
+          d.allergies,
+          d.existingConditions,
+          d.medicalSurgicalHistory,
+          d.currentMedicines,
+          d.familyHistory,
+          assignedDoctorId
+        )
+        .run();
+      break;
+    } catch (err: any) {
+      if (attempt < 4 && String(err?.message ?? '').includes('UNIQUE')) {
+        continue;
+      }
+      throw err;
+    }
+  }
 
   const consents: Array<[string, number]> = [
     ['clinical_records', d.consentClinicalRecords ? 1 : 0],
@@ -416,6 +466,65 @@ patientRoutes.patch('/api/patients/:id', async (c) => {
   });
 
   return c.json({ ok: true });
+});
+
+// Delete a patient record (strictly tenant-isolated; restricted to clinic_owner, clinic_admin, or doctor)
+patientRoutes.delete('/api/patients/:id', async (c) => {
+  const ctx = await requireClinicPermission(c, PERMISSIONS.PATIENTS_MANAGE);
+  if (ctx instanceof Response) return ctx;
+  const { auth, clinicId } = ctx;
+  const patientId = c.req.param('id');
+
+  if (!['clinic_owner', 'clinic_admin', 'doctor'].includes(auth.roleCode)) {
+    await writeAuditLog(c.env.DB, {
+      clinicId,
+      actorUserId: auth.user.id,
+      actorRole: auth.roleCode,
+      action: 'patient_delete_denied_role',
+      entityType: 'patient',
+      entityId: patientId,
+      outcome: 'denied',
+    });
+    return c.json(
+      { error: 'Only Clinic Owners, Clinic Admins, or Doctors can delete patient records.' },
+      403
+    );
+  }
+
+  const existing = await c.env.DB.prepare(
+    `SELECT id, patient_code FROM patients WHERE id = ? AND clinic_id = ?`
+  )
+    .bind(patientId, clinicId)
+    .first<{ id: string; patient_code: string }>();
+
+  if (!existing) {
+    await writeAuditLog(c.env.DB, {
+      clinicId,
+      actorUserId: auth.user.id,
+      actorRole: auth.roleCode,
+      action: 'patient_delete_denied_or_missing',
+      entityType: 'patient',
+      entityId: patientId,
+      outcome: 'denied',
+    });
+    return c.json({ error: 'Patient not found in your clinic.' }, 404);
+  }
+
+  await c.env.DB.prepare(`DELETE FROM patients WHERE id = ? AND clinic_id = ?`)
+    .bind(patientId, clinicId)
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    clinicId,
+    actorUserId: auth.user.id,
+    actorRole: auth.roleCode,
+    action: 'patient_deleted',
+    entityType: 'patient',
+    entityId: patientId,
+    metadata: { patientCode: existing.patient_code },
+  });
+
+  return c.json({ ok: true, deletedPatientId: patientId, patientCode: existing.patient_code });
 });
 
 // Update patient consent status
