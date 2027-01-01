@@ -32,24 +32,36 @@ patientRoutes.get('/api/patients', async (c) => {
 
   if (q) {
     const like = `%${q}%`;
+    const qDigits = q.replace(/\D/g, '');
+    const digitsLike = qDigits ? `%${qDigits}%` : '';
     rows = await c.env.DB.prepare(
       `SELECT ${selectCols}
        FROM patients p
        LEFT JOIN doctor_profiles d ON d.id = p.assigned_doctor_id AND d.clinic_id = p.clinic_id
        WHERE p.clinic_id = ? AND p.status = 'active'
-         AND (p.full_name LIKE ? OR p.phone LIKE ? OR p.patient_code LIKE ?)
+         AND (
+           p.full_name LIKE ?
+           OR p.phone LIKE ?
+           OR p.patient_code LIKE ?
+           OR (? != '' AND (p.phone_normalized LIKE ? OR REPLACE(REPLACE(p.phone, ' ', ''), '-', '') LIKE ?))
+         )
        ORDER BY p.registered_at DESC
        LIMIT ? OFFSET ?`
     )
-      .bind(clinicId, like, like, like, limit, offset)
+      .bind(clinicId, like, like, like, qDigits, digitsLike, digitsLike, limit, offset)
       .all();
 
     totalRow = await c.env.DB.prepare(
       `SELECT COUNT(*) AS cnt FROM patients
        WHERE clinic_id = ? AND status = 'active'
-         AND (full_name LIKE ? OR phone LIKE ? OR patient_code LIKE ?)`
+         AND (
+           full_name LIKE ?
+           OR phone LIKE ?
+           OR patient_code LIKE ?
+           OR (? != '' AND (phone_normalized LIKE ? OR REPLACE(REPLACE(phone, ' ', ''), '-', '') LIKE ?))
+         )`
     )
-      .bind(clinicId, like, like, like)
+      .bind(clinicId, like, like, like, qDigits, digitsLike, digitsLike)
       .first<{ cnt: number }>();
   } else {
     rows = await c.env.DB.prepare(
@@ -78,7 +90,7 @@ patientRoutes.get('/api/patients', async (c) => {
   });
 });
 
-// Duplicate patient warning check (never auto-merges)
+// Duplicate patient warning check (never auto-merges; separates exact duplicate from family members sharing a mobile number)
 patientRoutes.post('/api/patients/check-duplicate', async (c) => {
   const ctx = await requireClinicPermission(c, PERMISSIONS.PATIENTS_VIEW);
   if (ctx instanceof Response) return ctx;
@@ -86,24 +98,52 @@ patientRoutes.post('/api/patients/check-duplicate', async (c) => {
 
   const body = (await c.req.json().catch(() => null)) as Record<string, any> | null;
   const phone = String(body?.phone ?? '').trim();
-  const fullName = String(body?.fullName ?? '').trim();
+  const fullName = String(body?.fullName ?? '').trim().replace(/\s+/g, ' ');
 
   if (!phone && !fullName) {
-    return c.json({ potentialDuplicates: [] });
+    return c.json({ potentialDuplicates: [], exactDuplicates: [], sharedPhoneMembers: [] });
   }
 
   const phoneNorm = normalizeIndianPhone(phone) ?? '';
   const matches = await c.env.DB.prepare(
-    `SELECT id, patient_code, full_name, phone, date_of_birth
+    `SELECT id, patient_code, full_name, phone, phone_normalized, date_of_birth
      FROM patients
      WHERE clinic_id = ? AND status = 'active'
-       AND ((? != '' AND (phone = ? OR (? != '' AND phone_normalized = ?))) OR (? != '' AND LOWER(full_name) = LOWER(?)))
-     LIMIT 5`
+       AND ((? != '' AND (phone = ? OR (? != '' AND phone_normalized = ?))) OR (? != '' AND LOWER(TRIM(full_name)) = LOWER(?)))
+     LIMIT 10`
   )
     .bind(clinicId, phone, phone, phoneNorm, phoneNorm, fullName, fullName)
-    .all();
+    .all<{
+      id: string;
+      patient_code: string;
+      full_name: string;
+      phone: string;
+      phone_normalized: string;
+      date_of_birth: string;
+    }>();
 
-  return c.json({ potentialDuplicates: matches.results });
+  const lowerName = fullName.toLowerCase();
+  const exactDuplicates = matches.results.filter((m) => {
+    const sameName = Boolean(lowerName) && m.full_name.trim().replace(/\s+/g, ' ').toLowerCase() === lowerName;
+    const samePhone =
+      (Boolean(phoneNorm) && m.phone_normalized === phoneNorm) ||
+      (Boolean(phone) && m.phone === phone);
+    return sameName && samePhone;
+  });
+
+  const sharedPhoneMembers = matches.results.filter((m) => {
+    const samePhone =
+      (Boolean(phoneNorm) && m.phone_normalized === phoneNorm) ||
+      (Boolean(phone) && m.phone === phone);
+    const sameName = Boolean(lowerName) && m.full_name.trim().replace(/\s+/g, ' ').toLowerCase() === lowerName;
+    return samePhone && !sameName;
+  });
+
+  return c.json({
+    potentialDuplicates: matches.results,
+    exactDuplicates,
+    sharedPhoneMembers,
+  });
 });
 
 const patientCreateSchema = z.object({
@@ -378,9 +418,24 @@ patientRoutes.get('/api/patients/:id', async (c) => {
     schedules = schRes.results;
   }
 
+  const patientPhoneNorm = String(patient.phone_normalized ?? '') || (normalizeIndianPhone(String(patient.phone ?? '')) ?? '');
+  const familyMembersRes = patientPhoneNorm
+    ? await c.env.DB.prepare(
+        `SELECT id, patient_code, full_name, date_of_birth, gender, phone
+         FROM patients
+         WHERE clinic_id = ? AND status = 'active' AND id != ?
+           AND (phone_normalized = ? OR phone = ?)
+         ORDER BY full_name ASC
+         LIMIT 20`
+      )
+        .bind(clinicId, patientId, patientPhoneNorm, String(patient.phone ?? ''))
+        .all()
+    : { results: [] };
+
   return c.json({
     patient: safePatient,
     canSeeClinical,
+    familyMembers: familyMembersRes.results,
     consents: consents.results,
     appointments: appointments.results,
     encounters,
@@ -397,9 +452,11 @@ patientRoutes.patch('/api/patients/:id', async (c) => {
   const { auth, clinicId } = ctx;
   const patientId = c.req.param('id');
 
-  const existing = await c.env.DB.prepare(`SELECT id FROM patients WHERE id = ? AND clinic_id = ?`)
+  const existing = await c.env.DB.prepare(
+    `SELECT id, full_name, phone, phone_normalized FROM patients WHERE id = ? AND clinic_id = ? AND status = 'active'`
+  )
     .bind(patientId, clinicId)
-    .first();
+    .first<{ id: string; full_name: string; phone: string; phone_normalized: string }>();
   if (!existing) {
     return c.json({ error: 'Patient not found in your clinic.' }, 404);
   }
@@ -412,8 +469,50 @@ patientRoutes.patch('/api/patients/:id', async (c) => {
   const d = parsed.data;
   const canEditClinical = auth.permissions.has(PERMISSIONS.PATIENTS_CLINICAL_VIEW);
 
+  const cleanFullName = d.fullName !== undefined ? d.fullName.trim().replace(/\s+/g, ' ') : null;
+  if (cleanFullName !== null && cleanFullName.length < 2) {
+    return c.json({ error: 'Patient full name must be at least 2 characters.' }, 400);
+  }
+
   const updatedPhoneNorm = d.phone !== undefined ? (normalizeIndianPhone(d.phone) ?? '') : null;
-  const updatedPhoneDisplay = d.phone !== undefined ? (updatedPhoneNorm ? formatIndianPhoneDisplay(updatedPhoneNorm) : d.phone) : null;
+  const updatedPhoneDisplay =
+    d.phone !== undefined ? (updatedPhoneNorm ? formatIndianPhoneDisplay(updatedPhoneNorm) : d.phone.trim()) : null;
+
+  const nextFullName = cleanFullName ?? existing.full_name;
+  const nextPhoneNorm = updatedPhoneNorm ?? existing.phone_normalized ?? (normalizeIndianPhone(existing.phone) ?? '');
+  const nextPhoneDisplay = updatedPhoneDisplay ?? existing.phone;
+
+  // Prevent exact duplicate with another patient in the same clinic (same name + same mobile number),
+  // while explicitly allowing family members with different names to share the same mobile number.
+  const exactConflict = await c.env.DB.prepare(
+    `SELECT id, patient_code, full_name
+     FROM patients
+     WHERE clinic_id = ? AND status = 'active' AND id != ?
+       AND LOWER(TRIM(full_name)) = LOWER(?)
+       AND ((? != '' AND phone_normalized = ?) OR phone = ?)
+     LIMIT 1`
+  )
+    .bind(clinicId, patientId, nextFullName, nextPhoneNorm, nextPhoneNorm, nextPhoneDisplay)
+    .first<{ id: string; patient_code: string; full_name: string }>();
+
+  if (exactConflict) {
+    return c.json(
+      {
+        error: `Another patient "${exactConflict.full_name}" (${exactConflict.patient_code}) already exists with this exact name and mobile number.`,
+      },
+      409
+    );
+  }
+
+  const emergencyPhoneFormatted =
+    d.emergencyContactPhone !== undefined
+      ? (() => {
+          const trimmed = d.emergencyContactPhone.trim();
+          if (!trimmed) return '';
+          const norm = normalizeIndianPhone(trimmed);
+          return norm ? formatIndianPhoneDisplay(norm) : trimmed;
+        })()
+      : null;
 
   await c.env.DB.prepare(
     `UPDATE patients
@@ -436,25 +535,64 @@ patientRoutes.patch('/api/patients/:id', async (c) => {
      WHERE id = ? AND clinic_id = ?`
   )
     .bind(
-      d.fullName ?? null,
+      cleanFullName,
       d.dateOfBirth ?? null,
       d.gender ?? null,
       updatedPhoneDisplay,
       updatedPhoneNorm,
-      d.email ?? null,
-      d.address ?? null,
+      d.email !== undefined ? d.email.trim() : null,
+      d.address !== undefined ? d.address.trim() : null,
       d.preferredLanguage ?? null,
-      d.emergencyContactName ?? null,
-      d.emergencyContactPhone ?? null,
-      canEditClinical ? (d.allergies ?? null) : null,
-      canEditClinical ? (d.existingConditions ?? null) : null,
-      canEditClinical ? (d.medicalSurgicalHistory ?? null) : null,
-      canEditClinical ? (d.currentMedicines ?? null) : null,
-      canEditClinical ? (d.familyHistory ?? null) : null,
+      d.emergencyContactName !== undefined ? d.emergencyContactName.trim() : null,
+      emergencyPhoneFormatted,
+      canEditClinical ? (d.allergies !== undefined ? d.allergies.trim() : null) : null,
+      canEditClinical ? (d.existingConditions !== undefined ? d.existingConditions.trim() : null) : null,
+      canEditClinical ? (d.medicalSurgicalHistory !== undefined ? d.medicalSurgicalHistory.trim() : null) : null,
+      canEditClinical ? (d.currentMedicines !== undefined ? d.currentMedicines.trim() : null) : null,
+      canEditClinical ? (d.familyHistory !== undefined ? d.familyHistory.trim() : null) : null,
       patientId,
       clinicId
     )
     .run();
+
+  const updated = await c.env.DB.prepare(`SELECT * FROM patients WHERE id = ? AND clinic_id = ?`)
+    .bind(patientId, clinicId)
+    .first<Record<string, unknown>>();
+
+  const safeUpdated =
+    updated && !canEditClinical
+      ? {
+          id: updated.id,
+          clinic_id: updated.clinic_id,
+          patient_code: updated.patient_code,
+          full_name: updated.full_name,
+          date_of_birth: updated.date_of_birth,
+          gender: updated.gender,
+          phone: updated.phone,
+          email: updated.email,
+          address: updated.address,
+          preferred_language: updated.preferred_language,
+          emergency_contact_name: updated.emergency_contact_name,
+          emergency_contact_phone: updated.emergency_contact_phone,
+          assigned_doctor_id: updated.assigned_doctor_id,
+          registered_at: updated.registered_at,
+        }
+      : updated;
+
+  const updatedPhoneNormFinal =
+    String(updated?.phone_normalized ?? '') || (normalizeIndianPhone(String(updated?.phone ?? '')) ?? '');
+  const familyMembersRes = updatedPhoneNormFinal
+    ? await c.env.DB.prepare(
+        `SELECT id, patient_code, full_name, date_of_birth, gender, phone
+         FROM patients
+         WHERE clinic_id = ? AND status = 'active' AND id != ?
+           AND (phone_normalized = ? OR phone = ?)
+         ORDER BY full_name ASC
+         LIMIT 20`
+      )
+        .bind(clinicId, patientId, updatedPhoneNormFinal, String(updated?.phone ?? ''))
+        .all()
+    : { results: [] };
 
   await writeAuditLog(c.env.DB, {
     clinicId,
@@ -465,7 +603,11 @@ patientRoutes.patch('/api/patients/:id', async (c) => {
     entityId: patientId,
   });
 
-  return c.json({ ok: true });
+  return c.json({
+    ok: true,
+    patient: safeUpdated,
+    familyMembers: familyMembersRes.results,
+  });
 });
 
 // Delete a patient record (strictly tenant-isolated; restricted to clinic_owner, clinic_admin, or doctor)

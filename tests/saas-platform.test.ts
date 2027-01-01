@@ -1258,6 +1258,125 @@ describe('UpcharDesk Multi-Clinic Healthcare SaaS — Security, Isolation & Clin
     expect(calculateAgeLabel('2025-09-01', new Date(2027, 0, 1))).toBe('1 yr 4 mos');
     expect(calculateAgeLabel('2030-01-01', new Date(2027, 0, 1))).toBe('');
   });
+
+  it('22. Patient record edit (PATCH), shared-phone family members, unformatted phone search, and RBAC/tenant isolation', async () => {
+    const clinicAToken = await login('dr.mehta@arogyavaidya.example');
+    const receptionistToken = await login('reception@arogyavaidya.example');
+    const clinicBToken = await login('dr.joshi@prakritikendra.example');
+
+    const sharedDigits = '9825099111';
+
+    // Register first family member (with an intentional typo in name to test View -> Edit)
+    const member1 = await req('/api/patients', {
+      method: 'POST',
+      token: clinicAToken,
+      body: {
+        fullName: 'Rameshbhia Patel',
+        phone: sharedDigits,
+        dateOfBirth: '1980-04-15',
+        gender: 'male',
+      },
+    });
+    expect(member1.status).toBe(201);
+
+    // Check-duplicate for a DIFFERENT family member on the SAME mobile number:
+    // exactDuplicates is empty, sharedPhoneMembers contains member1
+    const dupCheck = await req('/api/patients/check-duplicate', {
+      method: 'POST',
+      token: clinicAToken,
+      body: {
+        fullName: 'Kavitaben Patel',
+        phone: `+91${sharedDigits}`,
+      },
+    });
+    expect(dupCheck.status).toBe(200);
+    expect(dupCheck.json.exactDuplicates).toHaveLength(0);
+    expect(dupCheck.json.sharedPhoneMembers.some((m: any) => m.id === member1.json.id)).toBe(true);
+
+    // Register second family member on the exact same mobile number -> succeeds cleanly (201)
+    const member2 = await req('/api/patients', {
+      method: 'POST',
+      token: clinicAToken,
+      body: {
+        fullName: 'Kavitaben Patel',
+        phone: sharedDigits,
+        dateOfBirth: '1984-09-20',
+        gender: 'female',
+      },
+    });
+    expect(member2.status).toBe(201);
+    expect(member2.json.patientCode).not.toBe(member1.json.patientCode);
+
+    // Searching by unformatted 10-digit mobile number returns BOTH family members
+    const searchByPhone = await req(`/api/patients?q=${sharedDigits}`, { token: clinicAToken });
+    expect(searchByPhone.status).toBe(200);
+    const ids = searchByPhone.json.patients.map((p: any) => p.id);
+    expect(ids).toContain(member1.json.id);
+    expect(ids).toContain(member2.json.id);
+
+    // GET /api/patients/:id returns linked familyMembers sharing the same mobile number
+    const detail1 = await req(`/api/patients/${member1.json.id}`, { token: clinicAToken });
+    expect(detail1.status).toBe(200);
+    expect(detail1.json.familyMembers.some((fm: any) => fm.id === member2.json.id)).toBe(true);
+
+    // Doctor edits member1 to fix the misspelled name + add DOB/email/allergies
+    const editRes = await req(`/api/patients/${member1.json.id}`, {
+      method: 'PATCH',
+      token: clinicAToken,
+      body: {
+        fullName: 'Rameshbhai Patel',
+        phone: `+91${sharedDigits}`,
+        email: 'ramesh.patel@example.com',
+        dateOfBirth: '1980-04-16',
+        gender: 'male',
+        allergies: 'Dust',
+      },
+    });
+    expect(editRes.status).toBe(200);
+    expect(editRes.json.patient.full_name).toBe('Rameshbhai Patel');
+    expect(editRes.json.patient.email).toBe('ramesh.patel@example.com');
+    expect(editRes.json.patient.date_of_birth).toBe('1980-04-16');
+    expect(editRes.json.patient.allergies).toBe('Dust');
+    expect(editRes.json.familyMembers.some((fm: any) => fm.id === member2.json.id)).toBe(true);
+
+    // Editing member1 to collide with member2's EXACT name + phone is blocked (409)
+    const exactConflictEdit = await req(`/api/patients/${member1.json.id}`, {
+      method: 'PATCH',
+      token: clinicAToken,
+      body: {
+        fullName: 'Kavitaben Patel',
+        phone: `+91${sharedDigits}`,
+      },
+    });
+    expect(exactConflictEdit.status).toBe(409);
+
+    // Receptionist can edit demographics (address) but clinical fields (allergies) are NOT overwritten
+    const recEdit = await req(`/api/patients/${member1.json.id}`, {
+      method: 'PATCH',
+      token: receptionistToken,
+      body: {
+        address: 'Anand, Gujarat',
+        allergies: 'SHOULD_BE_IGNORED',
+      },
+    });
+    expect(recEdit.status).toBe(200);
+    expect(recEdit.json.patient.address).toBe('Anand, Gujarat');
+    expect(recEdit.json.patient.allergies).toBeUndefined();
+
+    // Verify as doctor that allergies remained 'Dust'
+    const afterRecDetail = await req(`/api/patients/${member1.json.id}`, { token: clinicAToken });
+    expect(afterRecDetail.json.patient.address).toBe('Anand, Gujarat');
+    expect(afterRecDetail.json.patient.allergies).toBe('Dust');
+
+    // Cross-clinic edit is strictly blocked (404)
+    const crossClinicEdit = await req(`/api/patients/${member1.json.id}`, {
+      method: 'PATCH',
+      token: clinicBToken,
+      body: { fullName: 'Cross Tenant Tamper' },
+    });
+    expect(crossClinicEdit.status).toBe(404);
+  });
 });
+
 
 

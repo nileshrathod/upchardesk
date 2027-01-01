@@ -25,13 +25,16 @@ import {
   ChevronRight,
   Clock,
   Trash2,
+  Pencil,
+  Search,
+  UserPlus,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import type { Language } from '../i18n/translations.ts';
 import { TRANSLATIONS } from '../i18n/translations.ts';
 import { parseClinicThemeConfig, resolveClinicLogoUrl } from '../lib/clinicTheme.ts';
 import type { ClinicPrintBranding } from '../lib/pdf.ts';
-import { formatTenDigitPhone, toCanonicalIndianPhone } from '../lib/phone.ts';
+import { formatTenDigitPhone, sanitizeTenDigits, toCanonicalIndianPhone } from '../lib/phone.ts';
 import { formatTime12h, formatTimeRange12h } from '../lib/time.ts';
 import {
   calculateAgeLabel,
@@ -161,8 +164,27 @@ export const ClinicWorkspace: React.FC<Props> = ({
   const savingPatientRef = useRef(false);
   const [deletePatientTarget, setDeletePatientTarget] = useState<any>(null);
   const [deletingPatient, setDeletingPatient] = useState(false);
-  const [duplicateHits, setDuplicateHits] = useState<any[]>([]);
+  const [exactDuplicateHits, setExactDuplicateHits] = useState<any[]>([]);
+  const [sharedPhoneHits, setSharedPhoneHits] = useState<any[]>([]);
   const [selectedPatient, setSelectedPatient] = useState<any>(null);
+  const [editingPatient, setEditingPatient] = useState(false);
+  const [savingEditPatient, setSavingEditPatient] = useState(false);
+  const [editPatForm, setEditPatForm] = useState({
+    fullName: '',
+    phone: '',
+    email: '',
+    dateOfBirth: '',
+    gender: '' as '' | 'female' | 'male' | 'other' | 'prefer_not_to_say',
+    preferredLanguage: 'en' as 'en' | 'gu',
+    address: '',
+    emergencyContactName: '',
+    emergencyContactPhone: '',
+    allergies: '',
+    existingConditions: '',
+    currentMedicines: '',
+    medicalSurgicalHistory: '',
+    familyHistory: '',
+  });
   const [patForm, setPatForm] = useState({
     fullName: '',
     phone: '',
@@ -182,6 +204,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
   const [calDate, setCalDate] = useState(todayIso);
   const [appointments, setAppointments] = useState<any[]>([]);
   const [showBookModal, setShowBookModal] = useState(false);
+  const [bookPatientSearch, setBookPatientSearch] = useState('');
   const [cancelTarget, setCancelTarget] = useState<any>(null);
   const [cancelNote, setCancelNote] = useState('');
   const [timelineApptId, setTimelineApptId] = useState<string | null>(null);
@@ -194,6 +217,21 @@ export const ClinicWorkspace: React.FC<Props> = ({
     visitType: 'new_consultation' as 'new_consultation' | 'follow_up' | 'panchakarma' | 'teleconsult',
     reason: '',
   });
+
+  const filteredBookPatients = useMemo(() => {
+    const q = bookPatientSearch.trim().toLowerCase();
+    if (!q) return patients;
+    const qDigits = q.replace(/\D/g, '');
+    return patients.filter((p) => {
+      const nameMatch = String(p.full_name ?? '').toLowerCase().includes(q);
+      const codeMatch = String(p.patient_code ?? '').toLowerCase().includes(q);
+      const phone10 = formatTenDigitPhone(p.phone);
+      const phoneMatch =
+        (qDigits.length > 0 && phone10.includes(qDigits)) ||
+        String(p.phone ?? '').toLowerCase().includes(q);
+      return nameMatch || codeMatch || phoneMatch;
+    });
+  }, [patients, bookPatientSearch]);
   const [bookCalMonth, setBookCalMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [bookCalDays, setBookCalDays] = useState<DoctorCalendarDay[]>([]);
   const [loadingBookCal, setLoadingBookCal] = useState(false);
@@ -418,13 +456,22 @@ export const ClinicWorkspace: React.FC<Props> = ({
 
   const handleCheckDuplicate = async (phoneDigits: string, fullName: string) => {
     const formattedPhone = phoneDigits.length === 10 ? toCanonicalIndianPhone(phoneDigits) : phoneDigits;
-    if (phoneDigits.length < 8 && fullName.length < 3) return;
+    if (phoneDigits.length < 8 && fullName.trim().length < 3) {
+      setExactDuplicateHits([]);
+      setSharedPhoneHits([]);
+      return;
+    }
     try {
-      const res = await apiRequest<{ potentialDuplicates: any[] }>('/api/patients/check-duplicate', {
+      const res = await apiRequest<{
+        potentialDuplicates: any[];
+        exactDuplicates?: any[];
+        sharedPhoneMembers?: any[];
+      }>('/api/patients/check-duplicate', {
         method: 'POST',
         body: { phone: formattedPhone, fullName },
       });
-      setDuplicateHits(res.potentialDuplicates);
+      setExactDuplicateHits(res.exactDuplicates ?? []);
+      setSharedPhoneHits(res.sharedPhoneMembers ?? []);
     } catch {
       // ignore check error
     }
@@ -449,7 +496,8 @@ export const ClinicWorkspace: React.FC<Props> = ({
         },
       });
       setShowNewPatient(false);
-      setDuplicateHits([]);
+      setExactDuplicateHits([]);
+      setSharedPhoneHits([]);
       setPatForm({
         fullName: '',
         phone: '',
@@ -482,6 +530,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
       });
       if (selectedPatient?.patient?.id === deletePatientTarget.id) {
         setSelectedPatient(null);
+        setEditingPatient(false);
       }
       showToast(`Patient ${deletePatientTarget.full_name} (${deletePatientTarget.patient_code}) deleted.`);
       setDeletePatientTarget(null);
@@ -497,9 +546,115 @@ export const ClinicWorkspace: React.FC<Props> = ({
   const openPatientDetail = async (id: string) => {
     try {
       const detail = await apiRequest(`/api/patients/${id}`);
+      setEditingPatient(false);
       setSelectedPatient(detail);
     } catch (err: any) {
       showToast(err.message, true);
+    }
+  };
+
+  const startEditPatient = () => {
+    if (!selectedPatient?.patient) return;
+    const p = selectedPatient.patient;
+    setEditPatForm({
+      fullName: String(p.full_name ?? ''),
+      phone: sanitizeTenDigits(String(p.phone ?? '')),
+      email: String(p.email ?? ''),
+      dateOfBirth: String(p.date_of_birth ?? ''),
+      gender: (p.gender ?? '') as '' | 'female' | 'male' | 'other' | 'prefer_not_to_say',
+      preferredLanguage: (p.preferred_language === 'gu' ? 'gu' : 'en') as 'en' | 'gu',
+      address: String(p.address ?? ''),
+      emergencyContactName: String(p.emergency_contact_name ?? ''),
+      emergencyContactPhone: sanitizeTenDigits(String(p.emergency_contact_phone ?? '')),
+      allergies: String(p.allergies ?? ''),
+      existingConditions: String(p.existing_conditions ?? ''),
+      currentMedicines: String(p.current_medicines ?? ''),
+      medicalSurgicalHistory: String(p.medical_surgical_history ?? ''),
+      familyHistory: String(p.family_history ?? ''),
+    });
+    setEditingPatient(true);
+  };
+
+  const handleSaveEditPatient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedPatient?.patient?.id || savingEditPatient) return;
+    const trimmedName = editPatForm.fullName.trim().replace(/\s+/g, ' ');
+    if (trimmedName.length < 2) {
+      showToast('Please enter a valid patient full name.', true);
+      return;
+    }
+    if (editPatForm.phone.length !== 10) {
+      showToast('Please enter a valid 10-digit mobile number after +91.', true);
+      return;
+    }
+    setSavingEditPatient(true);
+    try {
+      const payload: Record<string, unknown> = {
+        fullName: trimmedName,
+        phone: toCanonicalIndianPhone(editPatForm.phone),
+        email: editPatForm.email.trim(),
+        dateOfBirth: editPatForm.dateOfBirth,
+        gender: editPatForm.gender,
+        preferredLanguage: editPatForm.preferredLanguage,
+        address: editPatForm.address.trim(),
+        emergencyContactName: editPatForm.emergencyContactName.trim(),
+        emergencyContactPhone: editPatForm.emergencyContactPhone
+          ? toCanonicalIndianPhone(editPatForm.emergencyContactPhone) || editPatForm.emergencyContactPhone.trim()
+          : '',
+      };
+      if (selectedPatient.canSeeClinical) {
+        payload.allergies = editPatForm.allergies.trim();
+        payload.existingConditions = editPatForm.existingConditions.trim();
+        payload.currentMedicines = editPatForm.currentMedicines.trim();
+        payload.medicalSurgicalHistory = editPatForm.medicalSurgicalHistory.trim();
+        payload.familyHistory = editPatForm.familyHistory.trim();
+      }
+      const res = await apiRequest<{ ok: boolean; patient?: any; familyMembers?: any[] }>(
+        `/api/patients/${selectedPatient.patient.id}`,
+        {
+          method: 'PATCH',
+          body: payload,
+        }
+      );
+      setSelectedPatient((prev: any) =>
+        prev
+          ? {
+              ...prev,
+              patient: res.patient ?? prev.patient,
+              familyMembers: res.familyMembers ?? prev.familyMembers,
+            }
+          : prev
+      );
+      setEditingPatient(false);
+      showToast('Patient details updated.');
+      loadPatients();
+      loadDashboard();
+    } catch (err: any) {
+      showToast(err.message, true);
+    } finally {
+      setSavingEditPatient(false);
+    }
+  };
+
+  const startRegisterFamilyMember = (rawPhone: string) => {
+    const tenDigits = sanitizeTenDigits(rawPhone);
+    setShowBookModal(false);
+    setSection('patients');
+    setShowNewPatient(true);
+    setExactDuplicateHits([]);
+    setPatForm((prev) => ({
+      ...prev,
+      fullName: '',
+      phone: tenDigits,
+      email: '',
+      dateOfBirth: '',
+      gender: '',
+      allergies: '',
+      existingConditions: '',
+      currentMedicines: '',
+    }));
+    if (tenDigits.length === 10) {
+      handleCheckDuplicate(tenDigits, '');
     }
   };
 
@@ -511,6 +666,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
         body: bookForm,
       });
       setShowBookModal(false);
+      setBookPatientSearch('');
       showToast(`Appointment booked (Queue #${res.queueNumber}).`);
       loadDashboard();
       loadAppointments();
@@ -1247,13 +1403,42 @@ export const ClinicWorkspace: React.FC<Props> = ({
 
               {showNewPatient && (
                 <form onSubmit={handleCreatePatient} className="no-print clinic-card-surface border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
-                  {duplicateHits.length > 0 && (
+                  {exactDuplicateHits.length > 0 && (
                     <div className="p-3.5 rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2">
                       <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                      <div>
+                      <div className="space-y-1">
                         <p className="font-semibold">{t.patients.duplicateWarning}</p>
-                        <p className="mt-1 font-mono-num">
-                          Matches: {duplicateHits.map((m) => `${m.full_name} (${m.patient_code}, ${formatTenDigitPhone(m.phone)})`).join(' · ')}
+                        <p className="font-mono-num">
+                          Existing record:{' '}
+                          {exactDuplicateHits.map((m) => `${m.full_name} (${m.patient_code}, ${formatTenDigitPhone(m.phone)})`).join(' · ')}
+                        </p>
+                        <div className="flex flex-wrap gap-2 pt-0.5">
+                          {exactDuplicateHits.map((m) => (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => openPatientDetail(m.id)}
+                              className="underline font-semibold hover:opacity-80"
+                            >
+                              Open {m.full_name} ({m.patient_code})
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {exactDuplicateHits.length === 0 && sharedPhoneHits.length > 0 && (
+                    <div className="p-3.5 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 text-sky-900 dark:text-sky-200 text-xs flex items-start gap-2">
+                      <Users className="w-4 h-4 shrink-0 mt-0.5 text-sky-600 dark:text-sky-400" />
+                      <div>
+                        <p className="font-semibold">Shared family mobile number — new family member allowed</p>
+                        <p className="mt-0.5 text-sky-800 dark:text-sky-300">
+                          Already linked to this number:{' '}
+                          <span className="font-mono-num font-medium">
+                            {sharedPhoneHits.map((m) => `${m.full_name} (${m.patient_code})`).join(', ')}
+                          </span>
+                          . You can save this new family member normally and search all family members by mobile number.
                         </p>
                       </div>
                     </div>
@@ -1454,7 +1639,14 @@ export const ClinicWorkspace: React.FC<Props> = ({
                         exportValue: (p) => p.full_name,
                         render: (p) => (
                           <div>
-                            <p className="font-medium">{p.full_name}</p>
+                            <button
+                              type="button"
+                              onClick={() => openPatientDetail(p.id)}
+                              title={`View ${p.full_name}'s record`}
+                              className="text-left font-medium clinic-brand-text hover:underline"
+                            >
+                              {p.full_name}
+                            </button>
                             {p.email && <p className="text-xs text-slate-500">{p.email}</p>}
                           </div>
                         ),
@@ -1526,14 +1718,29 @@ export const ClinicWorkspace: React.FC<Props> = ({
                 {selectedPatient && (
                   <div className="no-print lg:col-span-5 clinic-card-surface border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5 self-start">
                     <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
-                      <div>
-                        <h3 className="font-display font-bold text-base">{selectedPatient.patient.full_name}</h3>
-                        <p className="text-xs font-mono-num text-slate-500">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="font-display font-bold text-base truncate">{selectedPatient.patient.full_name}</h3>
+                          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                            {editingPatient ? 'Edit Mode' : 'View Mode'}
+                          </span>
+                        </div>
+                        <p className="text-xs font-mono-num text-slate-500 mt-0.5">
                           {selectedPatient.patient.patient_code} · {formatTenDigitPhone(selectedPatient.patient.phone)}
                         </p>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        {canDeletePatients && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {!editingPatient && permissions.includes('patients.manage') && (
+                          <button
+                            type="button"
+                            onClick={startEditPatient}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            Edit
+                          </button>
+                        )}
+                        {!editingPatient && canDeletePatients && (
                           <button
                             type="button"
                             onClick={() => setDeletePatientTarget(selectedPatient.patient)}
@@ -1543,71 +1750,371 @@ export const ClinicWorkspace: React.FC<Props> = ({
                             Delete
                           </button>
                         )}
-                        <button type="button" onClick={() => setSelectedPatient(null)} className="p-1 text-slate-500">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingPatient(false);
+                            setSelectedPatient(null);
+                          }}
+                          className="p-1 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+                          aria-label="Close patient record"
+                        >
                           <X className="w-4 h-4" />
                         </button>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 text-xs p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                      <div>
-                        <span className="text-slate-500 block">Date of Birth &amp; Age</span>
-                        <span className="font-mono-num font-semibold">
-                          {selectedPatient.patient.date_of_birth
-                            ? `${formatDate(selectedPatient.patient.date_of_birth, dateFormat)}${
-                                calculateAgeLabel(selectedPatient.patient.date_of_birth)
-                                  ? ` (${calculateAgeLabel(selectedPatient.patient.date_of_birth)})`
-                                  : ''
-                              }`
-                            : '—'}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 block">Registered On</span>
-                        <span className="font-mono-num font-semibold">
-                          {formatDate(selectedPatient.patient.registered_at || selectedPatient.patient.created_at, dateFormat) || '—'}
-                        </span>
-                      </div>
-                    </div>
-
-                    {selectedPatient.canSeeClinical ? (
-                      <div className="text-xs space-y-2">
-                        <p><strong className="text-slate-500">Allergies:</strong> {selectedPatient.patient.allergies || 'None reported'}</p>
-                        <p><strong className="text-slate-500">Conditions:</strong> {selectedPatient.patient.existing_conditions || '—'}</p>
-                        <p><strong className="text-slate-500">Current Medicines:</strong> {selectedPatient.patient.current_medicines || '—'}</p>
-                        <p className="pt-2 font-mono-num text-slate-500">
-                          Appointments: {selectedPatient.appointments.length} · Consultations: {selectedPatient.encounters.length} · Prescriptions: {selectedPatient.prescriptions.length}
-                        </p>
-                      </div>
-                    ) : (
-                      <p className="text-xs text-slate-500">
-                        Clinical history and prescriptions are restricted to authorized clinicians.
-                      </p>
-                    )}
-
-                    <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
-                      <h4 className="text-xs font-semibold mb-2">{t.patients.consents}</h4>
-                      <div className="space-y-2 text-xs">
-                        {(selectedPatient.consents ?? []).map((cn: any) => (
-                          <div key={cn.id} className="flex items-center justify-between">
-                            <span>{cn.consent_type.replace(/_/g, ' ')}</span>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await apiRequest(`/api/patients/${selectedPatient.patient.id}/consents`, {
-                                  method: 'PUT',
-                                  body: { consentType: cn.consent_type, granted: cn.granted !== 1 },
-                                });
-                                openPatientDetail(selectedPatient.patient.id);
-                              }}
-                              className={`font-medium ${cn.granted === 1 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-400'}`}
-                            >
-                              {cn.granted === 1 ? 'Granted (Revoke)' : 'Revoked (Grant)'}
-                            </button>
+                    {editingPatient ? (
+                      <form onSubmit={handleSaveEditPatient} className="space-y-3.5 text-xs">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="sm:col-span-2">
+                            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                              {t.patients.fullName} *
+                            </label>
+                            <input
+                              required
+                              value={editPatForm.fullName}
+                              onChange={(e) => setEditPatForm({ ...editPatForm, fullName: e.target.value })}
+                              placeholder="Patient full name"
+                              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                            />
                           </div>
-                        ))}
-                      </div>
-                    </div>
+                          <div className="sm:col-span-2">
+                            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                              Mobile Number *
+                            </label>
+                            <IndianPhoneInput
+                              value={editPatForm.phone}
+                              onChange={(digits) => setEditPatForm({ ...editPatForm, phone: digits })}
+                              placeholder="10-digit mobile number"
+                            />
+                            <p className="text-[11px] text-slate-500 mt-1">
+                              Family members may share the same mobile number.
+                            </p>
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                              Email <span className="text-slate-400 font-normal">(Optional)</span>
+                            </label>
+                            <input
+                              type="email"
+                              value={editPatForm.email}
+                              onChange={(e) => setEditPatForm({ ...editPatForm, email: e.target.value })}
+                              placeholder="Email (optional)"
+                              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <label className="block font-medium text-slate-700 dark:text-slate-300">
+                                Date of Birth ({dateFormat})
+                              </label>
+                              {calculateAgeLabel(editPatForm.dateOfBirth) && (
+                                <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[11px] font-mono-num font-semibold text-emerald-800 dark:text-emerald-300">
+                                  Age: {calculateAgeLabel(editPatForm.dateOfBirth)}
+                                </span>
+                              )}
+                            </div>
+                            <DateInput
+                              value={editPatForm.dateOfBirth}
+                              onChange={(val) => setEditPatForm({ ...editPatForm, dateOfBirth: val })}
+                              format={dateFormat}
+                              isBirthDate
+                              max={todayIso}
+                              ariaLabel="Edit Patient Date of Birth"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                              Gender
+                            </label>
+                            <select
+                              value={editPatForm.gender}
+                              onChange={(e) => setEditPatForm({ ...editPatForm, gender: e.target.value as any })}
+                              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                            >
+                              <option value="">Not specified</option>
+                              <option value="female">Female</option>
+                              <option value="male">Male</option>
+                              <option value="other">Other</option>
+                              <option value="prefer_not_to_say">Prefer not to say</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                              Preferred Language
+                            </label>
+                            <select
+                              value={editPatForm.preferredLanguage}
+                              onChange={(e) => setEditPatForm({ ...editPatForm, preferredLanguage: e.target.value as any })}
+                              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                            >
+                              <option value="en">English</option>
+                              <option value="gu">ગુજરાતી (Gujarati)</option>
+                            </select>
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                              {t.patients.address}
+                            </label>
+                            <input
+                              value={editPatForm.address}
+                              onChange={(e) => setEditPatForm({ ...editPatForm, address: e.target.value })}
+                              placeholder="Address"
+                              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                              Emergency Contact Name
+                            </label>
+                            <input
+                              value={editPatForm.emergencyContactName}
+                              onChange={(e) => setEditPatForm({ ...editPatForm, emergencyContactName: e.target.value })}
+                              placeholder="Contact person"
+                              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                              Emergency Contact Phone
+                            </label>
+                            <input
+                              value={editPatForm.emergencyContactPhone}
+                              onChange={(e) => setEditPatForm({ ...editPatForm, emergencyContactPhone: sanitizeTenDigits(e.target.value) })}
+                              placeholder="10-digit mobile"
+                              inputMode="numeric"
+                              maxLength={10}
+                              className="w-full px-3 py-2 text-sm font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                            />
+                          </div>
+
+                          {selectedPatient.canSeeClinical && (
+                            <>
+                              <div className="sm:col-span-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                                <p className="font-semibold text-slate-700 dark:text-slate-300">Clinical Details</p>
+                              </div>
+                              <div className="sm:col-span-2">
+                                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                                  {t.patients.allergies}
+                                </label>
+                                <input
+                                  value={editPatForm.allergies}
+                                  onChange={(e) => setEditPatForm({ ...editPatForm, allergies: e.target.value })}
+                                  placeholder="Known allergies"
+                                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                                />
+                              </div>
+                              <div className="sm:col-span-2">
+                                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                                  {t.patients.conditions}
+                                </label>
+                                <input
+                                  value={editPatForm.existingConditions}
+                                  onChange={(e) => setEditPatForm({ ...editPatForm, existingConditions: e.target.value })}
+                                  placeholder="Existing conditions"
+                                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                                />
+                              </div>
+                              <div className="sm:col-span-2">
+                                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                                  {t.patients.currentMedicines}
+                                </label>
+                                <input
+                                  value={editPatForm.currentMedicines}
+                                  onChange={(e) => setEditPatForm({ ...editPatForm, currentMedicines: e.target.value })}
+                                  placeholder="Current medicines"
+                                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                                />
+                              </div>
+                              <div className="sm:col-span-2">
+                                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                                  Medical / Surgical History
+                                </label>
+                                <textarea
+                                  rows={2}
+                                  value={editPatForm.medicalSurgicalHistory}
+                                  onChange={(e) => setEditPatForm({ ...editPatForm, medicalSurgicalHistory: e.target.value })}
+                                  placeholder="Past medical or surgical history"
+                                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                                />
+                              </div>
+                              <div className="sm:col-span-2">
+                                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                                  Family History
+                                </label>
+                                <textarea
+                                  rows={2}
+                                  value={editPatForm.familyHistory}
+                                  onChange={(e) => setEditPatForm({ ...editPatForm, familyHistory: e.target.value })}
+                                  placeholder="Relevant family medical history"
+                                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                                />
+                              </div>
+                            </>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 pt-2">
+                          <button
+                            type="submit"
+                            disabled={savingEditPatient}
+                            className="clinic-btn-primary px-4 py-2 text-xs font-semibold rounded-lg disabled:opacity-60"
+                          >
+                            {savingEditPatient ? 'Saving Changes...' : 'Save Changes'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingEditPatient}
+                            onClick={() => setEditingPatient(false)}
+                            className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-2 gap-3 text-xs p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                          <div>
+                            <span className="text-slate-500 block">Date of Birth &amp; Age</span>
+                            <span className="font-mono-num font-semibold">
+                              {selectedPatient.patient.date_of_birth
+                                ? `${formatDate(selectedPatient.patient.date_of_birth, dateFormat)}${
+                                    calculateAgeLabel(selectedPatient.patient.date_of_birth)
+                                      ? ` (${calculateAgeLabel(selectedPatient.patient.date_of_birth)})`
+                                      : ''
+                                  }`
+                                : '—'}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 block">Registered On</span>
+                            <span className="font-mono-num font-semibold">
+                              {formatDate(selectedPatient.patient.registered_at || selectedPatient.patient.created_at, dateFormat) || '—'}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 block">Gender</span>
+                            <span className="font-medium capitalize">
+                              {selectedPatient.patient.gender ? String(selectedPatient.patient.gender).replace(/_/g, ' ') : '—'}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 block">Preferred Language</span>
+                            <span className="font-medium">
+                              {selectedPatient.patient.preferred_language === 'gu' ? 'ગુજરાતી (Gujarati)' : 'English'}
+                            </span>
+                          </div>
+                          <div className="col-span-2">
+                            <span className="text-slate-500 block">Email</span>
+                            <span className="font-medium break-all">{selectedPatient.patient.email || '—'}</span>
+                          </div>
+                          <div className="col-span-2">
+                            <span className="text-slate-500 block">Address</span>
+                            <span className="font-medium">{selectedPatient.patient.address || '—'}</span>
+                          </div>
+                          {(selectedPatient.patient.emergency_contact_name || selectedPatient.patient.emergency_contact_phone) && (
+                            <div className="col-span-2">
+                              <span className="text-slate-500 block">Emergency Contact</span>
+                              <span className="font-medium">
+                                {[
+                                  selectedPatient.patient.emergency_contact_name,
+                                  selectedPatient.patient.emergency_contact_phone
+                                    ? formatTenDigitPhone(selectedPatient.patient.emergency_contact_phone)
+                                    : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="p-3 rounded-lg bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/80 dark:border-sky-900 text-xs space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-sky-900 dark:text-sky-200 inline-flex items-center gap-1.5">
+                              <Users className="w-3.5 h-3.5" />
+                              Family Members on {formatTenDigitPhone(selectedPatient.patient.phone)}
+                            </span>
+                            {permissions.includes('patients.manage') && (
+                              <button
+                                type="button"
+                                onClick={() => startRegisterFamilyMember(selectedPatient.patient.phone)}
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:underline whitespace-nowrap"
+                              >
+                                <UserPlus className="w-3 h-3" />
+                                Add Family Member
+                              </button>
+                            )}
+                          </div>
+                          {(selectedPatient.familyMembers ?? []).length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5">
+                              {(selectedPatient.familyMembers ?? []).map((fm: any) => (
+                                <button
+                                  key={fm.id}
+                                  type="button"
+                                  onClick={() => openPatientDetail(fm.id)}
+                                  className="px-2.5 py-1 rounded-md bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800 text-slate-800 dark:text-slate-200 hover:border-sky-400 transition-colors"
+                                >
+                                  <span className="font-medium">{fm.full_name}</span>{' '}
+                                  <span className="font-mono-num text-[11px] text-slate-500">({fm.patient_code})</span>
+                                </button>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              No other family members linked to this mobile number yet.
+                            </p>
+                          )}
+                        </div>
+
+                        {selectedPatient.canSeeClinical ? (
+                          <div className="text-xs space-y-2">
+                            <p><strong className="text-slate-500">Allergies:</strong> {selectedPatient.patient.allergies || 'None reported'}</p>
+                            <p><strong className="text-slate-500">Conditions:</strong> {selectedPatient.patient.existing_conditions || '—'}</p>
+                            <p><strong className="text-slate-500">Current Medicines:</strong> {selectedPatient.patient.current_medicines || '—'}</p>
+                            {selectedPatient.patient.medical_surgical_history && (
+                              <p><strong className="text-slate-500">Medical / Surgical History:</strong> {selectedPatient.patient.medical_surgical_history}</p>
+                            )}
+                            {selectedPatient.patient.family_history && (
+                              <p><strong className="text-slate-500">Family History:</strong> {selectedPatient.patient.family_history}</p>
+                            )}
+                            <p className="pt-2 font-mono-num text-slate-500">
+                              Appointments: {selectedPatient.appointments.length} · Consultations: {selectedPatient.encounters.length} · Prescriptions: {selectedPatient.prescriptions.length}
+                            </p>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-500">
+                            Clinical history and prescriptions are restricted to authorized clinicians.
+                          </p>
+                        )}
+
+                        <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
+                          <h4 className="text-xs font-semibold mb-2">{t.patients.consents}</h4>
+                          <div className="space-y-2 text-xs">
+                            {(selectedPatient.consents ?? []).map((cn: any) => (
+                              <div key={cn.id} className="flex items-center justify-between">
+                                <span>{cn.consent_type.replace(/_/g, ' ')}</span>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await apiRequest(`/api/patients/${selectedPatient.patient.id}/consents`, {
+                                      method: 'PUT',
+                                      body: { consentType: cn.consent_type, granted: cn.granted !== 1 },
+                                    });
+                                    openPatientDetail(selectedPatient.patient.id);
+                                  }}
+                                  className={`font-medium ${cn.granted === 1 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-400'}`}
+                                >
+                                  {cn.granted === 1 ? 'Granted (Revoke)' : 'Revoked (Grant)'}
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -1674,21 +2181,87 @@ export const ClinicWorkspace: React.FC<Props> = ({
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div>
-                      <label className="block text-xs font-medium mb-1">Patient *</label>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-xs font-medium">Patient *</label>
+                        {permissions.includes('patients.manage') && (
+                          <button
+                            type="button"
+                            onClick={() => startRegisterFamilyMember(bookPatientSearch)}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium clinic-brand-text hover:underline"
+                          >
+                            <UserPlus className="w-3 h-3" />
+                            + Family Member
+                          </button>
+                        )}
+                      </div>
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={bookPatientSearch}
+                          onChange={(e) => {
+                            const nextVal = e.target.value;
+                            setBookPatientSearch(nextVal);
+                            const q = nextVal.trim().toLowerCase();
+                            const qDigits = q.replace(/\D/g, '');
+                            if (q) {
+                              const matches = patients.filter((p) => {
+                                const nameMatch = String(p.full_name ?? '').toLowerCase().includes(q);
+                                const codeMatch = String(p.patient_code ?? '').toLowerCase().includes(q);
+                                const phone10 = formatTenDigitPhone(p.phone);
+                                const phoneMatch =
+                                  (qDigits.length > 0 && phone10.includes(qDigits)) ||
+                                  String(p.phone ?? '').toLowerCase().includes(q);
+                                return nameMatch || codeMatch || phoneMatch;
+                              });
+                              if (matches.length === 1) {
+                                setBookForm((prev) => ({ ...prev, patientId: matches[0].id }));
+                              }
+                            }
+                          }}
+                          placeholder="Search by mobile number, name, or ID..."
+                          className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        />
+                        {bookPatientSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setBookPatientSearch('')}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                            aria-label="Clear patient search"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                       <select
                         required
                         value={bookForm.patientId}
                         onChange={(e) => setBookForm({ ...bookForm, patientId: e.target.value })}
                         className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                       >
-                        <option value="">Select Patient...</option>
-                        {patients.map((p) => (
+                        <option value="">
+                          {bookPatientSearch.trim()
+                            ? filteredBookPatients.length > 0
+                              ? `Select from ${filteredBookPatients.length} matching patient${filteredBookPatients.length === 1 ? '' : 's'}...`
+                              : 'No matching patient found'
+                            : 'Select Patient...'}
+                        </option>
+                        {filteredBookPatients.map((p) => (
                           <option key={p.id} value={p.id}>
-                            {p.full_name} ({p.patient_code})
+                            {p.full_name} · {formatTenDigitPhone(p.phone)} ({p.patient_code})
                           </option>
                         ))}
                       </select>
+                      {bookPatientSearch.trim() && (
+                        <p className="text-[11px] text-slate-500">
+                          {filteredBookPatients.length > 1
+                            ? `${filteredBookPatients.length} records match "${bookPatientSearch.trim()}" — pick the right family member above.`
+                            : filteredBookPatients.length === 1
+                              ? `Matched: ${filteredBookPatients[0].full_name} (${filteredBookPatients[0].patient_code}).`
+                              : 'No existing record found. Click "+ Family Member" above to register.'}
+                        </p>
+                      )}
                     </div>
                     <div>
                       <label className="block text-xs font-medium mb-1">Doctor *</label>
