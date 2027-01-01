@@ -15,12 +15,16 @@ import {
 import { apiRequest } from '../lib/api.ts';
 import { formatTenDigitPhone } from '../lib/phone.ts';
 import { formatTime12h, formatTimeRange12h } from '../lib/time.ts';
+import { DEFAULT_DATE_FORMAT, formatDate } from '../lib/date.ts';
+import type { DateFormatOption } from '../lib/date.ts';
 import type { ClinicPrintBranding } from '../lib/pdf.ts';
 import { DataTable } from './DataTable.tsx';
+import { DateInput } from './DateInput.tsx';
 
 interface Props {
   session: any;
   branding?: ClinicPrintBranding;
+  dateFormat?: DateFormatOption;
   onFeedback: (msg: string, isError?: boolean) => void;
 }
 
@@ -71,7 +75,12 @@ function formatMonthLabel(yearMonth: string): string {
   return d.toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 }
 
-export const DoctorAvailabilityPanel: React.FC<Props> = ({ session, branding, onFeedback }) => {
+export const DoctorAvailabilityPanel: React.FC<Props> = ({
+  session,
+  branding,
+  dateFormat = DEFAULT_DATE_FORMAT,
+  onFeedback,
+}) => {
   const permissions: string[] = session.permissions ?? [];
   const isManager = permissions.includes('clinic.settings.manage');
   const ownDoctorId: string | null = session.doctorId ?? null;
@@ -772,7 +781,7 @@ export const DoctorAvailabilityPanel: React.FC<Props> = ({ session, branding, on
                       key={d}
                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono-num text-[11px]"
                     >
-                      {d}
+                      {formatDate(d, dateFormat)}
                       <button type="button" onClick={() => toggleCalendarDate(d)} className="text-slate-400 hover:text-red-600">
                         ×
                       </button>
@@ -888,13 +897,13 @@ export const DoctorAvailabilityPanel: React.FC<Props> = ({ session, branding, on
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-medium mb-1">Unavailable Date *</label>
-                <input
-                  type="date"
+                <label className="block text-xs font-medium mb-1">Unavailable Date ({dateFormat}) *</label>
+                <DateInput
                   required
                   value={emergDate}
-                  onChange={(e) => setEmergDate(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  onChange={setEmergDate}
+                  format={dateFormat}
+                  ariaLabel="Unavailable Date"
                 />
               </div>
               <div>
@@ -1012,8 +1021,8 @@ export const DoctorAvailabilityPanel: React.FC<Props> = ({ session, branding, on
               </span>
             </div>
             <p className="text-xs text-slate-500">
-              Active appointments for <strong>{activeDoctor?.display_name}</strong> on <span className="font-mono-num">{emergDate}</span>
-              {!emergFullDay ? ` (${emergStart}–${emergEnd})` : ' (Full Day)'}:
+              Active appointments for <strong>{activeDoctor?.display_name}</strong> on <span className="font-mono-num">{formatDate(emergDate, dateFormat)}</span>
+              {!emergFullDay ? ` (${formatTimeRange12h(emergStart, emergEnd)})` : ' (Full Day)'}:
             </p>
 
             {loadingAffected ? (
@@ -1061,8 +1070,8 @@ export const DoctorAvailabilityPanel: React.FC<Props> = ({ session, branding, on
           {
             key: 'exception_date',
             header: 'Date',
-            exportValue: (ex) => ex.exception_date,
-            render: (ex) => <span className="font-mono-num text-xs font-semibold">{ex.exception_date}</span>,
+            exportValue: (ex) => formatDate(ex.exception_date, dateFormat),
+            render: (ex) => <span className="font-mono-num text-xs font-semibold">{formatDate(ex.exception_date, dateFormat)}</span>,
           },
           {
             key: 'type',

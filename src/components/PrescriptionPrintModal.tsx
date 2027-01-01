@@ -5,6 +5,13 @@ import { parseClinicThemeConfig } from '../lib/clinicTheme.ts';
 import type { Language } from '../i18n/translations.ts';
 import { TRANSLATIONS } from '../i18n/translations.ts';
 import { formatTenDigitPhone } from '../lib/phone.ts';
+import {
+  calculateAgeLabel,
+  DEFAULT_DATE_FORMAT,
+  formatDate,
+  formatDateTime,
+} from '../lib/date.ts';
+import type { DateFormatOption } from '../lib/date.ts';
 import { UpcharDeskPrintLogo } from './UpcharDeskLogo.tsx';
 
 interface Props {
@@ -14,6 +21,7 @@ interface Props {
     versions?: Array<Record<string, any>>;
   };
   lang: Language;
+  dateFormat?: DateFormatOption;
   canSign?: boolean;
   onFinalize?: (id: string) => Promise<void>;
   onShare?: (id: string) => Promise<void>;
@@ -24,6 +32,7 @@ interface Props {
 export const PrescriptionPrintModal: React.FC<Props> = ({
   data,
   lang,
+  dateFormat = DEFAULT_DATE_FORMAT,
   canSign,
   onFinalize,
   onShare,
@@ -212,7 +221,10 @@ export const PrescriptionPrintModal: React.FC<Props> = ({
                 <span className="font-mono-num text-xs text-slate-500">({rx.patient_code})</span>
               </p>
               <p className="text-slate-600 text-xs">
-                {isGu ? 'ફોન' : 'Mobile'}: <span className="font-mono-num">{formatTenDigitPhone(rx.patient_phone) || '—'}</span> · {isGu ? 'જન્મ તારીખ' : 'DOB'}: {rx.patient_dob || '—'}
+                {isGu ? 'ફોન' : 'Mobile'}: <span className="font-mono-num">{formatTenDigitPhone(rx.patient_phone) || '—'}</span> · {isGu ? 'જન્મ તારીખ' : 'DOB'}:{' '}
+                {rx.patient_dob
+                  ? `${formatDate(rx.patient_dob, dateFormat)}${calculateAgeLabel(rx.patient_dob) ? ` (${calculateAgeLabel(rx.patient_dob)})` : ''}`
+                  : '—'}
               </p>
               <p className="text-slate-600 text-xs">
                 {isGu ? 'એલર્જી' : 'Allergies'}: {rx.patient_allergies || (isGu ? 'કોઈ નોંધાયેલ નથી' : 'None reported')}
@@ -223,7 +235,7 @@ export const PrescriptionPrintModal: React.FC<Props> = ({
                 {rx.prescription_number} · v{rx.version || 1}
               </p>
               <p className="text-xs text-slate-600 font-mono-num">
-                {isGu ? 'તારીખ' : 'Date'}: {String(rx.signed_at || rx.created_at || '').slice(0, 10)}
+                {isGu ? 'તારીખ' : 'Date'}: {formatDate(rx.signed_at || rx.created_at, dateFormat)}
               </p>
               <p className="text-xs text-slate-600">
                 {isGu ? 'ભાષા' : 'Language'}: {isGu ? 'ગુજરાતી (Gujarati)' : 'English'}
@@ -325,7 +337,7 @@ export const PrescriptionPrintModal: React.FC<Props> = ({
                 </h4>
                 <p className="text-slate-800">
                   {rx.follow_up_recommendations}
-                  {rx.follow_up_date ? ` · ${isGu ? 'આગામી તારીખ' : 'Next Visit'}: ${rx.follow_up_date}` : ''}
+                  {rx.follow_up_date ? ` · ${isGu ? 'આગામી તારીખ' : 'Next Visit'}: ${formatDate(rx.follow_up_date, dateFormat)}` : ''}
                 </p>
               </div>
             )}
@@ -348,7 +360,7 @@ export const PrescriptionPrintModal: React.FC<Props> = ({
               </p>
               <p className="text-xs font-mono-num text-slate-500 mt-0.5">
                 {rx.status === 'finalized'
-                  ? `Signed ${String(rx.signed_at || '').slice(0, 16).replace('T', ' ')} · Hash ${String(rx.signature_hash || '').slice(0, 14)}`
+                  ? `Signed ${formatDateTime(rx.signed_at, dateFormat)} · Hash ${String(rx.signature_hash || '').slice(0, 14)}`
                   : 'DRAFT — REQUIRES CLINICIAN SIGNATURE'}
               </p>
             </div>

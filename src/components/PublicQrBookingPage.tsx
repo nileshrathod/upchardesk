@@ -17,6 +17,7 @@ import {
 import { applyClinicThemeVars, parseClinicThemeConfig, resetClinicThemeVars } from '../lib/clinicTheme.ts';
 import { formatTenDigitPhone, sanitizeTenDigits } from '../lib/phone.ts';
 import { formatTime12h, formatTimeRange12h } from '../lib/time.ts';
+import { formatDate, normalizeDateFormat } from '../lib/date.ts';
 
 interface PublicQrBookingPageProps {
   publicBookingId: string;
@@ -34,6 +35,7 @@ interface ClinicPublicData {
     address: string;
     phone: string;
     timezone: string;
+    dateFormat?: string;
     defaultLanguage: 'en' | 'gu';
     bookingConfirmationMode: 'auto_confirm' | 'manual_approval';
     bookingInstructions: string;
@@ -483,6 +485,7 @@ export const PublicQrBookingPage: React.FC<PublicQrBookingPageProps> = ({
   }
 
   const { clinic, doctors } = data;
+  const dateFormat = normalizeDateFormat(clinic.dateFormat);
   const activeLogo =
     resolvedTheme === 'dark'
       ? clinic.branding.darkLogoUrl || clinic.branding.logoUrl
@@ -616,7 +619,7 @@ export const PublicQrBookingPage: React.FC<PublicQrBookingPageProps> = ({
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="text-slate-500">Date &amp; Time</span>
                 <span className="font-mono-num font-semibold">
-                  {bookingResult.appointmentDate} · {formatTimeRange12h(bookingResult.startTime, bookingResult.endTime)}
+                  {formatDate(bookingResult.appointmentDate, dateFormat)} · {formatTimeRange12h(bookingResult.startTime, bookingResult.endTime)}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2 text-xs">
@@ -835,7 +838,7 @@ export const PublicQrBookingPage: React.FC<PublicQrBookingPageProps> = ({
                 </h2>
                 {selectedDate && (
                   <span className="text-xs font-mono-num text-slate-500">
-                    {selectedDate} ({openSlotsCount} open)
+                    {formatDate(selectedDate, dateFormat)} ({openSlotsCount} open)
                   </span>
                 )}
               </div>

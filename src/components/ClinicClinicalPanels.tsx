@@ -4,8 +4,11 @@ import { apiRequest } from '../lib/api.ts';
 import type { Language } from '../i18n/translations.ts';
 import { TRANSLATIONS } from '../i18n/translations.ts';
 import type { ClinicPrintBranding } from '../lib/pdf.ts';
+import { DEFAULT_DATE_FORMAT, formatDate, formatDateTime } from '../lib/date.ts';
+import type { DateFormatOption } from '../lib/date.ts';
 import { PrescriptionPrintModal } from './PrescriptionPrintModal.tsx';
 import { DataTable } from './DataTable.tsx';
+import { DateInput } from './DateInput.tsx';
 
 interface ClinicalProps {
   section: 'consultations' | 'prescriptions' | 'notifications';
@@ -13,6 +16,7 @@ interface ClinicalProps {
   permissions: string[];
   patients: Array<Record<string, any>>;
   branding?: ClinicPrintBranding;
+  dateFormat?: DateFormatOption;
   onFeedback: (msg: string, isError?: boolean) => void;
 }
 
@@ -22,6 +26,7 @@ export const ClinicClinicalPanels: React.FC<ClinicalProps> = ({
   permissions,
   patients,
   branding,
+  dateFormat = DEFAULT_DATE_FORMAT,
   onFeedback,
 }) => {
   const t = TRANSLATIONS[lang];
@@ -471,8 +476,15 @@ export const ClinicClinicalPanels: React.FC<ClinicalProps> = ({
                 <input value={encForm.followUpInstructions} onChange={(e) => setEncForm({ ...encForm, followUpInstructions: e.target.value })} className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
               </div>
               <div>
-                <label className="block text-xs font-medium mb-1">{t.clinical.nextFollowUpDate}</label>
-                <input type="date" value={encForm.nextFollowUpDate} onChange={(e) => setEncForm({ ...encForm, nextFollowUpDate: e.target.value })} className="w-full px-3 py-2 text-sm font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                <label className="block text-xs font-medium mb-1">
+                  {t.clinical.nextFollowUpDate} ({dateFormat})
+                </label>
+                <DateInput
+                  value={encForm.nextFollowUpDate}
+                  onChange={(val) => setEncForm({ ...encForm, nextFollowUpDate: val })}
+                  format={dateFormat}
+                  ariaLabel="Next Follow-Up Date"
+                />
               </div>
             </div>
 
@@ -521,8 +533,8 @@ export const ClinicClinicalPanels: React.FC<ClinicalProps> = ({
             {
               key: 'encounter_date',
               header: 'Date',
-              exportValue: (enc) => enc.encounter_date,
-              render: (enc) => <span className="font-mono-num text-xs">{enc.encounter_date}</span>,
+              exportValue: (enc) => formatDate(enc.encounter_date, dateFormat),
+              render: (enc) => <span className="font-mono-num text-xs">{formatDate(enc.encounter_date, dateFormat)}</span>,
             },
             {
               key: 'patient_name',
@@ -638,8 +650,13 @@ export const ClinicClinicalPanels: React.FC<ClinicalProps> = ({
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium mb-1">Follow-Up Date</label>
-                <input type="date" value={rxForm.followUpDate} onChange={(e) => setRxForm({ ...rxForm, followUpDate: e.target.value })} className="w-full px-3 py-2 text-sm font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                <label className="block text-xs font-medium mb-1">Follow-Up Date ({dateFormat})</label>
+                <DateInput
+                  value={rxForm.followUpDate}
+                  onChange={(val) => setRxForm({ ...rxForm, followUpDate: val })}
+                  format={dateFormat}
+                  ariaLabel="Follow-Up Date"
+                />
               </div>
               <div className="md:col-span-3">
                 <label className="block text-xs font-medium mb-1">Clinical Assessment / Diagnosis</label>
@@ -792,6 +809,7 @@ export const ClinicClinicalPanels: React.FC<ClinicalProps> = ({
           <PrescriptionPrintModal
             data={previewRx}
             lang={lang}
+            dateFormat={dateFormat}
             canSign={canSignRx}
             onFinalize={handleFinalizeRx}
             onShare={handleShareRx}
@@ -888,8 +906,12 @@ export const ClinicClinicalPanels: React.FC<ClinicalProps> = ({
               {
                 key: 'window',
                 header: 'Schedule Window',
-                exportValue: (s) => `${s.start_date} to ${s.end_date}`,
-                render: (s) => <span className="font-mono-num text-xs">{s.start_date} to {s.end_date}</span>,
+                exportValue: (s) => `${formatDate(s.start_date, dateFormat)} to ${formatDate(s.end_date, dateFormat)}`,
+                render: (s) => (
+                  <span className="font-mono-num text-xs">
+                    {formatDate(s.start_date, dateFormat)} to {formatDate(s.end_date, dateFormat)}
+                  </span>
+                ),
               },
               {
                 key: 'preferred_channel',
@@ -991,10 +1013,10 @@ export const ClinicClinicalPanels: React.FC<ClinicalProps> = ({
           {
             key: 'created_at',
             header: 'Time',
-            exportValue: (m) => String(m.created_at || '').slice(0, 19).replace('T', ' '),
+            exportValue: (m) => formatDateTime(m.created_at, dateFormat),
             render: (m) => (
               <span className="font-mono-num text-xs text-slate-500">
-                {String(m.created_at || '').slice(0, 19).replace('T', ' ')}
+                {formatDateTime(m.created_at, dateFormat)}
               </span>
             ),
           },

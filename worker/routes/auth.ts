@@ -74,7 +74,8 @@ authRoutes.get('/api/public/bootstrap', async (c) => {
 
   const publicClinics = await c.env.DB.prepare(
     `SELECT c.id, c.slug, c.clinic_code, c.name, c.city, c.state, c.default_language, c.phone,
-            cs.primary_color, cs.secondary_color, cs.logo_url, cs.dark_logo_url, cs.theme_config_json, cs.patient_self_booking_enabled
+            cs.primary_color, cs.secondary_color, cs.logo_url, cs.dark_logo_url, cs.theme_config_json,
+            cs.patient_self_booking_enabled, cs.date_format
      FROM clinics c
      LEFT JOIN clinic_settings cs ON cs.clinic_id = c.id
      WHERE c.status = 'active' AND c.deleted_at IS NULL
@@ -91,7 +92,7 @@ authRoutes.get('/api/public/bootstrap', async (c) => {
     resolvedClinic =
       (await c.env.DB.prepare(
         `SELECT c.id, c.slug, c.clinic_code, c.name, c.city, c.state, c.address, c.phone, c.default_language,
-                cs.primary_color, cs.secondary_color, cs.logo_url, cs.dark_logo_url, cs.theme_config_json, cs.services_json, cs.working_hours_json
+                cs.primary_color, cs.secondary_color, cs.logo_url, cs.dark_logo_url, cs.theme_config_json, cs.services_json, cs.working_hours_json, cs.date_format
          FROM clinics c
          LEFT JOIN clinic_settings cs ON cs.clinic_id = c.id
          WHERE UPPER(c.clinic_code) = ? AND c.status = 'active' AND c.deleted_at IS NULL`
@@ -102,7 +103,7 @@ authRoutes.get('/api/public/bootstrap', async (c) => {
     resolvedClinic =
       (await c.env.DB.prepare(
         `SELECT c.id, c.slug, c.clinic_code, c.name, c.city, c.state, c.address, c.phone, c.default_language,
-                cs.primary_color, cs.secondary_color, cs.logo_url, cs.dark_logo_url, cs.theme_config_json, cs.services_json, cs.working_hours_json
+                cs.primary_color, cs.secondary_color, cs.logo_url, cs.dark_logo_url, cs.theme_config_json, cs.services_json, cs.working_hours_json, cs.date_format
          FROM clinics c
          LEFT JOIN clinic_settings cs ON cs.clinic_id = c.id
          WHERE c.slug = ? AND c.status = 'active' AND c.deleted_at IS NULL`
@@ -113,7 +114,7 @@ authRoutes.get('/api/public/bootstrap', async (c) => {
     resolvedClinic =
       (await c.env.DB.prepare(
         `SELECT c.id, c.slug, c.clinic_code, c.name, c.city, c.state, c.address, c.phone, c.default_language,
-                cs.primary_color, cs.secondary_color, cs.logo_url, cs.dark_logo_url, cs.theme_config_json, cs.services_json, cs.working_hours_json
+                cs.primary_color, cs.secondary_color, cs.logo_url, cs.dark_logo_url, cs.theme_config_json, cs.services_json, cs.working_hours_json, cs.date_format
          FROM clinic_domains cd
          JOIN clinics c ON c.id = cd.clinic_id
          LEFT JOIN clinic_settings cs ON cs.clinic_id = c.id
@@ -147,7 +148,8 @@ authRoutes.get('/api/public/clinics/by-code/:code', async (c) => {
 
   const clinic = await c.env.DB.prepare(
     `SELECT c.id, c.slug, c.clinic_code, c.name, c.city, c.state, c.address, c.phone, c.timezone, c.default_language,
-            cs.primary_color, cs.secondary_color, cs.logo_url, cs.dark_logo_url, cs.theme_config_json, cs.patient_self_booking_enabled
+            cs.primary_color, cs.secondary_color, cs.logo_url, cs.dark_logo_url, cs.theme_config_json,
+            cs.patient_self_booking_enabled, cs.date_format
      FROM clinics c
      LEFT JOIN clinic_settings cs ON cs.clinic_id = c.id
      WHERE UPPER(c.clinic_code) = ? AND c.status = 'active' AND c.deleted_at IS NULL`
@@ -390,7 +392,8 @@ authRoutes.get('/api/auth/me', async (c) => {
         `SELECT c.*, cs.logo_url, cs.dark_logo_url, cs.primary_color, cs.secondary_color, cs.theme_config_json,
                 cs.appointment_duration_minutes, cs.allow_overlapping_appointments, cs.cancellation_policy_hours,
                 cs.patient_self_booking_enabled, cs.services_json, cs.working_hours_json,
-                cs.prescription_header_note, cs.prescription_footer_note, cs.notification_preferences_json
+                cs.prescription_header_note, cs.prescription_footer_note, cs.notification_preferences_json,
+                cs.date_format
          FROM clinics c
          LEFT JOIN clinic_settings cs ON cs.clinic_id = c.id
          WHERE c.id = ?`

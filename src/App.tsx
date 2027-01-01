@@ -210,6 +210,7 @@ export default function App() {
         lang={lang}
         setLang={setLang}
         theme={theme}
+        resolvedTheme={resolvedTheme}
         setTheme={setTheme}
         bootstrap={bootstrap}
         onNavigateAuth={(mode, clinicSlug) => {
@@ -238,6 +239,7 @@ export default function App() {
         resumeClinic={session?.activeClinic || null}
         onAuthenticated={refreshSession}
         onBackHome={() => {
+          setSelectedClinicSlug(undefined);
           setScannedClinicCode(undefined);
           if (window.location.search.includes('clinicCode')) {
             window.history.replaceState({}, '', window.location.pathname);

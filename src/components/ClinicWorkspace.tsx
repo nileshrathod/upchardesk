@@ -33,10 +33,17 @@ import { parseClinicThemeConfig, resolveClinicLogoUrl } from '../lib/clinicTheme
 import type { ClinicPrintBranding } from '../lib/pdf.ts';
 import { formatTenDigitPhone, toCanonicalIndianPhone } from '../lib/phone.ts';
 import { formatTime12h, formatTimeRange12h } from '../lib/time.ts';
+import {
+  calculateAgeLabel,
+  formatDate,
+  getTodayIsoLocal,
+  normalizeDateFormat,
+} from '../lib/date.ts';
 import { ClinicClinicalPanels } from './ClinicClinicalPanels.tsx';
 import { ClinicAdminPanels } from './ClinicAdminPanels.tsx';
 import { DoctorAvailabilityPanel } from './DoctorAvailabilityPanel.tsx';
 import { IndianPhoneInput } from './IndianPhoneInput.tsx';
+import { DateInput } from './DateInput.tsx';
 import { UpcharDeskLogo } from './UpcharDeskLogo.tsx';
 import { DataTable } from './DataTable.tsx';
 import { AppointmentWhatsAppDrawer } from './AppointmentWhatsAppDrawer.tsx';
@@ -103,6 +110,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
   const t = TRANSLATIONS[lang];
   const permissions: string[] = session.permissions ?? [];
   const clinic = session.activeClinic;
+  const dateFormat = normalizeDateFormat(clinic?.date_format);
 
   const activeLogoUrl = resolveClinicLogoUrl(clinic, resolvedTheme);
   const clinicThemeCfg = useMemo(
@@ -126,7 +134,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
   const [feedback, setFeedback] = useState<{ msg: string; isError?: boolean } | null>(null);
 
   // Dashboard state
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getTodayIsoLocal();
   const firstOfMonthIso = `${todayIso.slice(0, 7)}-01`;
   const [dashView, setDashView] = useState<'today' | 'checked_report'>('today');
   const [dashDate, setDashDate] = useState(todayIso);
@@ -170,7 +178,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
 
   // Appointments state
   const [calMode, setCalMode] = useState<'day' | 'week' | 'month'>('day');
-  const [calDate, setCalDate] = useState(new Date().toISOString().slice(0, 10));
+  const [calDate, setCalDate] = useState(todayIso);
   const [appointments, setAppointments] = useState<any[]>([]);
   const [showBookModal, setShowBookModal] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<any>(null);
@@ -763,11 +771,13 @@ export const ClinicWorkspace: React.FC<Props> = ({
                       <RefreshCw className={`w-3.5 h-3.5 ${refreshingLive ? 'animate-spin' : ''}`} />
                       Refresh
                     </button>
-                    <input
-                      type="date"
+                    <DateInput
                       value={dashDate}
-                      onChange={(e) => setDashDate(e.target.value)}
-                      className="px-3 py-1.5 text-xs font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      onChange={setDashDate}
+                      format={dateFormat}
+                      compact
+                      ariaLabel="Dashboard date"
+                      className="w-40"
                     />
                     <select
                       value={dashDoctor}
@@ -826,7 +836,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
 
                   {/* Live Queue DataTable */}
                   <DataTable
-                    title={`Appointment Queue (${dashDate})`}
+                    title={`Appointment Queue (${formatDate(dashDate, dateFormat)})`}
                     subtitle={`Timezone: ${clinic?.timezone || 'Asia/Kolkata'} · QR bookings & WhatsApp check-in updates sync automatically`}
                     exportFileName={`appointment-queue-${dashDate}`}
                     data={dashboard.todayAppointments ?? []}
@@ -1059,27 +1069,29 @@ export const ClinicWorkspace: React.FC<Props> = ({
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                       <div>
-                        <label className="block text-[11px] font-medium text-slate-500 mb-1">From Date</label>
-                        <input
-                          type="date"
+                        <label className="block text-[11px] font-medium text-slate-500 mb-1">From Date ({dateFormat})</label>
+                        <DateInput
                           value={checkedFrom}
-                          onChange={(e) => {
+                          onChange={(val) => {
                             setCheckedAllTime(false);
-                            setCheckedFrom(e.target.value);
+                            setCheckedFrom(val);
                           }}
-                          className="w-full px-3 py-2 text-xs font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          format={dateFormat}
+                          compact
+                          ariaLabel="From Date"
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] font-medium text-slate-500 mb-1">To Date</label>
-                        <input
-                          type="date"
+                        <label className="block text-[11px] font-medium text-slate-500 mb-1">To Date ({dateFormat})</label>
+                        <DateInput
                           value={checkedTo}
-                          onChange={(e) => {
+                          onChange={(val) => {
                             setCheckedAllTime(false);
-                            setCheckedTo(e.target.value);
+                            setCheckedTo(val);
                           }}
-                          className="w-full px-3 py-2 text-xs font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          format={dateFormat}
+                          compact
+                          ariaLabel="To Date"
                         />
                       </div>
                       <div>
@@ -1132,7 +1144,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
                         </div>
 
                         <DataTable
-                          title={`Checked Patients Record (${checkedAllTime ? 'All Time' : `${checkedFrom || 'Start'} to ${checkedTo || 'Present'}`})`}
+                          title={`Checked Patients Record (${checkedAllTime ? 'All Time' : `${checkedFrom ? formatDate(checkedFrom, dateFormat) : 'Start'} to ${checkedTo ? formatDate(checkedTo, dateFormat) : 'Present'}`})`}
                           subtitle={`Showing ${(checkedReport.detailedConsultations ?? []).length} matching record(s) · Unrestricted history`}
                           exportFileName={`checked-patients-${checkedAllTime ? 'all-time' : `${checkedFrom}-to-${checkedTo}`}`}
                           data={checkedReport.detailedConsultations ?? []}
@@ -1144,10 +1156,10 @@ export const ClinicWorkspace: React.FC<Props> = ({
                             {
                               key: 'appointment_date',
                               header: 'Date & Time',
-                              exportValue: (r) => `${r.appointment_date} ${formatTimeRange12h(r.start_time, r.end_time, ' - ')}`,
+                              exportValue: (r) => `${formatDate(r.appointment_date, dateFormat)} ${formatTimeRange12h(r.start_time, r.end_time, ' - ')}`,
                               render: (r) => (
                                 <div className="font-mono-num text-xs">
-                                  <p className="font-semibold">{r.appointment_date}</p>
+                                  <p className="font-semibold">{formatDate(r.appointment_date, dateFormat)}</p>
                                   <p className="text-slate-500">{formatTimeRange12h(r.start_time, r.end_time)}</p>
                                 </div>
                               ),
@@ -1262,31 +1274,152 @@ export const ClinicWorkspace: React.FC<Props> = ({
                     </div>
                   )}
 
+                  <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+                    <div>
+                      <h2 className="text-sm font-display font-bold">New Patient Registration</h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Registration date is recorded automatically. Type the birth date directly using your keyboard ({dateFormat}) or pick from the calendar.
+                      </p>
+                    </div>
+                    <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs">
+                      <span className="text-slate-500 font-medium">Registration Date (Auto):</span>
+                      <span className="font-mono-num font-bold text-slate-900 dark:text-white">
+                        {formatDate(todayIso, dateFormat)}
+                      </span>
+                    </div>
+                  </div>
+
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <input required placeholder={t.patients.fullName} value={patForm.fullName} onBlur={() => handleCheckDuplicate(patForm.phone, patForm.fullName)} onChange={(e) => setPatForm({ ...patForm, fullName: e.target.value })} className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                    <IndianPhoneInput
-                      value={patForm.phone}
-                      onChange={(digits) => setPatForm({ ...patForm, phone: digits })}
-                      onBlur={() => handleCheckDuplicate(patForm.phone, patForm.fullName)}
-                      placeholder="10-digit mobile number"
-                    />
-                    <input type="email" placeholder="Email (optional — for report delivery)" value={patForm.email} onChange={(e) => setPatForm({ ...patForm, email: e.target.value })} className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                    <input type="date" value={patForm.dateOfBirth} onChange={(e) => setPatForm({ ...patForm, dateOfBirth: e.target.value })} className="px-3 py-2 text-sm font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                    <select value={patForm.gender} onChange={(e) => setPatForm({ ...patForm, gender: e.target.value as any })} className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                      <option value="">{t.patients.gender}</option>
-                      <option value="female">Female</option>
-                      <option value="male">Male</option>
-                      <option value="other">Other</option>
-                      <option value="prefer_not_to_say">Prefer not to say</option>
-                    </select>
-                    <select value={patForm.preferredLanguage} onChange={(e) => setPatForm({ ...patForm, preferredLanguage: e.target.value as any })} className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                      <option value="en">English</option>
-                      <option value="gu">ગુજરાતી (Gujarati)</option>
-                    </select>
-                    <input placeholder={t.patients.address} value={patForm.address} onChange={(e) => setPatForm({ ...patForm, address: e.target.value })} className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                    <input placeholder={t.patients.allergies} value={patForm.allergies} onChange={(e) => setPatForm({ ...patForm, allergies: e.target.value })} className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                    <input placeholder={t.patients.conditions} value={patForm.existingConditions} onChange={(e) => setPatForm({ ...patForm, existingConditions: e.target.value })} className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                    <input placeholder={t.patients.currentMedicines} value={patForm.currentMedicines} onChange={(e) => setPatForm({ ...patForm, currentMedicines: e.target.value })} className="md:col-span-3 px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        {t.patients.fullName} *
+                      </label>
+                      <input
+                        required
+                        placeholder={t.patients.fullName}
+                        value={patForm.fullName}
+                        onBlur={() => handleCheckDuplicate(patForm.phone, patForm.fullName)}
+                        onChange={(e) => setPatForm({ ...patForm, fullName: e.target.value })}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Mobile Number *
+                      </label>
+                      <IndianPhoneInput
+                        value={patForm.phone}
+                        onChange={(digits) => setPatForm({ ...patForm, phone: digits })}
+                        onBlur={() => handleCheckDuplicate(patForm.phone, patForm.fullName)}
+                        placeholder="10-digit mobile number"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Email <span className="text-slate-400 font-normal">(Optional)</span>
+                      </label>
+                      <input
+                        type="email"
+                        placeholder="Email (optional — for report delivery)"
+                        value={patForm.email}
+                        onChange={(e) => setPatForm({ ...patForm, email: e.target.value })}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                          Date of Birth ({dateFormat})
+                        </label>
+                        {calculateAgeLabel(patForm.dateOfBirth) && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[11px] font-mono-num font-semibold text-emerald-800 dark:text-emerald-300">
+                            Age: {calculateAgeLabel(patForm.dateOfBirth)}
+                          </span>
+                        )}
+                      </div>
+                      <DateInput
+                        value={patForm.dateOfBirth}
+                        onChange={(val) => setPatForm({ ...patForm, dateOfBirth: val })}
+                        format={dateFormat}
+                        isBirthDate
+                        max={todayIso}
+                        ariaLabel="Date of Birth"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Gender
+                      </label>
+                      <select
+                        value={patForm.gender}
+                        onChange={(e) => setPatForm({ ...patForm, gender: e.target.value as any })}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      >
+                        <option value="">{t.patients.gender}</option>
+                        <option value="female">Female</option>
+                        <option value="male">Male</option>
+                        <option value="other">Other</option>
+                        <option value="prefer_not_to_say">Prefer not to say</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Preferred Language
+                      </label>
+                      <select
+                        value={patForm.preferredLanguage}
+                        onChange={(e) => setPatForm({ ...patForm, preferredLanguage: e.target.value as any })}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      >
+                        <option value="en">English</option>
+                        <option value="gu">ગુજરાતી (Gujarati)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        {t.patients.address}
+                      </label>
+                      <input
+                        placeholder={t.patients.address}
+                        value={patForm.address}
+                        onChange={(e) => setPatForm({ ...patForm, address: e.target.value })}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        {t.patients.allergies}
+                      </label>
+                      <input
+                        placeholder={t.patients.allergies}
+                        value={patForm.allergies}
+                        onChange={(e) => setPatForm({ ...patForm, allergies: e.target.value })}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        {t.patients.conditions}
+                      </label>
+                      <input
+                        placeholder={t.patients.conditions}
+                        value={patForm.existingConditions}
+                        onChange={(e) => setPatForm({ ...patForm, existingConditions: e.target.value })}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+                    <div className="md:col-span-3">
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        {t.patients.currentMedicines}
+                      </label>
+                      <input
+                        placeholder={t.patients.currentMedicines}
+                        value={patForm.currentMedicines}
+                        onChange={(e) => setPatForm({ ...patForm, currentMedicines: e.target.value })}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
                   </div>
                   <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
                     <input type="checkbox" checked={patForm.consentWhatsapp} onChange={(e) => setPatForm({ ...patForm, consentWhatsapp: e.target.checked })} />
@@ -1349,13 +1482,23 @@ export const ClinicWorkspace: React.FC<Props> = ({
                       },
                       {
                         key: 'demographics',
-                        header: 'DOB / Gender',
-                        exportValue: (p) => [p.date_of_birth, p.gender].filter(Boolean).join(' / ') || '—',
-                        render: (p) => (
-                          <span className="text-xs font-mono-num text-slate-600 dark:text-slate-300">
-                            {p.date_of_birth || '—'}{p.gender ? ` · ${p.gender}` : ''}
-                          </span>
-                        ),
+                        header: 'DOB / Age / Gender',
+                        exportValue: (p) => {
+                          const dobStr = p.date_of_birth ? formatDate(p.date_of_birth, dateFormat) : '';
+                          const ageStr = calculateAgeLabel(p.date_of_birth);
+                          return [dobStr ? (ageStr ? `${dobStr} (${ageStr})` : dobStr) : '', p.gender].filter(Boolean).join(' / ') || '—';
+                        },
+                        render: (p) => {
+                          const dobStr = p.date_of_birth ? formatDate(p.date_of_birth, dateFormat) : '';
+                          const ageStr = calculateAgeLabel(p.date_of_birth);
+                          return (
+                            <span className="text-xs font-mono-num text-slate-600 dark:text-slate-300">
+                              {dobStr || '—'}
+                              {ageStr ? ` (${ageStr})` : ''}
+                              {p.gender ? ` · ${p.gender}` : ''}
+                            </span>
+                          );
+                        },
                       },
                       {
                         key: 'preferred_language',
@@ -1418,6 +1561,27 @@ export const ClinicWorkspace: React.FC<Props> = ({
                         <button type="button" onClick={() => setSelectedPatient(null)} className="p-1 text-slate-500">
                           <X className="w-4 h-4" />
                         </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                      <div>
+                        <span className="text-slate-500 block">Date of Birth &amp; Age</span>
+                        <span className="font-mono-num font-semibold">
+                          {selectedPatient.patient.date_of_birth
+                            ? `${formatDate(selectedPatient.patient.date_of_birth, dateFormat)}${
+                                calculateAgeLabel(selectedPatient.patient.date_of_birth)
+                                  ? ` (${calculateAgeLabel(selectedPatient.patient.date_of_birth)})`
+                                  : ''
+                              }`
+                            : '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Registered On</span>
+                        <span className="font-mono-num font-semibold">
+                          {formatDate(selectedPatient.patient.registered_at || selectedPatient.patient.created_at, dateFormat) || '—'}
+                        </span>
                       </div>
                     </div>
 
@@ -1502,7 +1666,14 @@ export const ClinicWorkspace: React.FC<Props> = ({
                       </button>
                     ))}
                   </div>
-                  <input type="date" value={calDate} onChange={(e) => setCalDate(e.target.value)} className="px-3 py-1.5 text-xs font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
+                  <DateInput
+                    value={calDate}
+                    onChange={setCalDate}
+                    format={dateFormat}
+                    compact
+                    ariaLabel="Appointments schedule date"
+                    className="w-40"
+                  />
                 </div>
               </div>
 
@@ -1690,7 +1861,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
                           <p className="text-xs font-semibold flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
                             <Clock className="w-3.5 h-3.5 clinic-brand-text" />
                             {bookForm.appointmentDate
-                              ? `${t.appointments.availableSlots} (${bookForm.appointmentDate})`
+                              ? `${t.appointments.availableSlots} (${formatDate(bookForm.appointmentDate, dateFormat)})`
                               : t.appointments.availableSlots}
                           </p>
                           {slotWindows.length > 0 && (
@@ -1769,7 +1940,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
               )}
 
               <DataTable
-                title={`Appointments Schedule (${calMode.toUpperCase()} — ${calDate})`}
+                title={`Appointments Schedule (${calMode.toUpperCase()} — ${formatDate(calDate, dateFormat)})`}
                 subtitle="Includes clinic desk, patient portal, and QR public bookings with WhatsApp status"
                 exportFileName={`appointments-${calMode}-${calDate}`}
                 data={appointments}
@@ -1781,10 +1952,10 @@ export const ClinicWorkspace: React.FC<Props> = ({
                   {
                     key: 'appointment_date',
                     header: 'Date / Time / Ref',
-                    exportValue: (a) => `${a.appointment_date} ${formatTimeRange12h(a.start_time, a.end_time, ' - ')} (${a.booking_reference || ''})`,
+                    exportValue: (a) => `${formatDate(a.appointment_date, dateFormat)} ${formatTimeRange12h(a.start_time, a.end_time, ' - ')} (${a.booking_reference || ''})`,
                     render: (a) => (
                       <div className="font-mono-num text-xs">
-                        <p>{a.appointment_date} · {formatTimeRange12h(a.start_time, a.end_time)}</p>
+                        <p>{formatDate(a.appointment_date, dateFormat)} · {formatTimeRange12h(a.start_time, a.end_time)}</p>
                         <p className="text-[11px] text-slate-500">
                           {a.booking_reference || '—'}
                           {a.booking_source === 'qr_public_booking' ? ' · QR Booking' : ''}
@@ -1905,6 +2076,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
             <DoctorAvailabilityPanel
               session={session}
               branding={clinicBranding}
+              dateFormat={dateFormat}
               onFeedback={showToast}
             />
           )}
@@ -1917,6 +2089,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
               permissions={permissions}
               patients={patients}
               branding={clinicBranding}
+              dateFormat={dateFormat}
               onFeedback={showToast}
             />
           )}
@@ -1929,6 +2102,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
               clinic={clinic}
               resolvedTheme={resolvedTheme}
               branding={clinicBranding}
+              dateFormat={dateFormat}
               lang={lang}
               permissions={permissions}
               onFeedback={showToast}
@@ -1951,7 +2125,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
                   Cancel Appointment
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  {cancelTarget.patient_name} · {cancelTarget.appointment_date} {formatTime12h(cancelTarget.start_time)}
+                  {cancelTarget.patient_name} · {formatDate(cancelTarget.appointment_date, dateFormat)} {formatTime12h(cancelTarget.start_time)}
                 </p>
               </div>
               <button type="button" onClick={() => setCancelTarget(null)} className="p-1 text-slate-400 hover:text-slate-700">
@@ -2048,6 +2222,7 @@ export const ClinicWorkspace: React.FC<Props> = ({
         <AppointmentWhatsAppDrawer
           appointmentId={timelineApptId}
           clinicName={clinic?.name || t.brand}
+          dateFormat={dateFormat}
           canManage={permissions.includes('appointments.manage')}
           onClose={() => setTimelineApptId(null)}
           onStatusUpdated={() => {

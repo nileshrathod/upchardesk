@@ -12,10 +12,13 @@ import {
 import { apiRequest } from '../lib/api.ts';
 import { buildWhatsAppClickToChatUrl, formatTenDigitPhone } from '../lib/phone.ts';
 import { formatTime12h, formatTimeRange12h } from '../lib/time.ts';
+import { DEFAULT_DATE_FORMAT, formatDate, formatDateTime } from '../lib/date.ts';
+import type { DateFormatOption } from '../lib/date.ts';
 
 interface Props {
   appointmentId: string;
   clinicName: string;
+  dateFormat?: DateFormatOption;
   canManage: boolean;
   onClose: () => void;
   onStatusUpdated: () => void;
@@ -25,6 +28,7 @@ interface Props {
 export const AppointmentWhatsAppDrawer: React.FC<Props> = ({
   appointmentId,
   clinicName,
+  dateFormat = DEFAULT_DATE_FORMAT,
   canManage,
   onClose,
   onStatusUpdated,
@@ -102,7 +106,7 @@ export const AppointmentWhatsAppDrawer: React.FC<Props> = ({
   const manualWaLink = appt
     ? buildWhatsAppClickToChatUrl(
         appt.patient_phone,
-        `Hello ${appt.patient_name}, this is ${clinicName}. Regarding your appointment (${appt.booking_reference || appt.appointment_date} at ${formatTime12h(appt.start_time)}) with ${appt.doctor_name}.`
+        `Hello ${appt.patient_name}, this is ${clinicName}. Regarding your appointment (${appt.booking_reference || formatDate(appt.appointment_date, dateFormat)} at ${formatTime12h(appt.start_time)}) with ${appt.doctor_name}.`
       )
     : null;
 
@@ -172,7 +176,7 @@ export const AppointmentWhatsAppDrawer: React.FC<Props> = ({
                 <div>
                   <p className="text-slate-500">Appointment Slot</p>
                   <p className="font-mono-num font-semibold mt-0.5">
-                    {appt.appointment_date} · {formatTimeRange12h(appt.start_time, appt.end_time)}
+                    {formatDate(appt.appointment_date, dateFormat)} · {formatTimeRange12h(appt.start_time, appt.end_time)}
                   </p>
                 </div>
                 <div>
@@ -292,7 +296,7 @@ export const AppointmentWhatsAppDrawer: React.FC<Props> = ({
                                 {isInbound ? 'Patient Reply' : m.message_type?.replace(/_/g, ' ')}
                               </span>
                               <span className="font-mono-num">
-                                {String(m.created_at || '').slice(0, 19).replace('T', ' ')}
+                                {formatDateTime(m.created_at, dateFormat)}
                               </span>
                             </div>
 

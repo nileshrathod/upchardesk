@@ -19,6 +19,7 @@ import { TRANSLATIONS } from '../i18n/translations.ts';
 import { parseClinicThemeConfig, resolveClinicLogoUrl } from '../lib/clinicTheme.ts';
 import { formatTenDigitPhone } from '../lib/phone.ts';
 import { formatTime12h, formatTimeRange12h } from '../lib/time.ts';
+import { formatDate, getTodayIsoLocal, normalizeDateFormat } from '../lib/date.ts';
 import type { ClinicPrintBranding } from '../lib/pdf.ts';
 import { PrescriptionPrintModal } from './PrescriptionPrintModal.tsx';
 import { UpcharDeskLogo } from './UpcharDeskLogo.tsx';
@@ -69,6 +70,7 @@ export const PatientPortalView: React.FC<Props> = ({
 }) => {
   const t = TRANSLATIONS[lang];
   const clinic = session.activeClinic;
+  const dateFormat = normalizeDateFormat(clinic?.date_format);
   const activeLogoUrl = resolveClinicLogoUrl(clinic, resolvedTheme);
   const clinicThemeCfg = useMemo(
     () => parseClinicThemeConfig(clinic?.theme_config_json, clinic?.primary_color, clinic?.secondary_color),
@@ -84,7 +86,7 @@ export const PatientPortalView: React.FC<Props> = ({
     [clinic?.name, clinic?.logo_url, clinicThemeCfg.light.primary, clinicThemeCfg.light.secondary, t.brand]
   );
 
-  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayIso = useMemo(() => getTodayIsoLocal(), []);
   const [data, setData] = useState<any>(null);
   const [feedback, setFeedback] = useState<{ msg: string; isError?: boolean } | null>(null);
   const [previewRx, setPreviewRx] = useState<any>(null);
@@ -198,7 +200,7 @@ export const PatientPortalView: React.FC<Props> = ({
       });
       setStartTime('');
       setReason('');
-      showMsg(`Appointment booked for ${date} at ${formatTime12h(startTime)}.`);
+      showMsg(`Appointment booked for ${formatDate(date, dateFormat)} at ${formatTime12h(startTime)}.`);
       await load();
       await loadDoctorCalendar(doctorId, calMonth);
     } catch (err: any) {
@@ -479,7 +481,7 @@ export const PatientPortalView: React.FC<Props> = ({
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-semibold flex items-center gap-1.5">
                   <Clock className="w-3.5 h-3.5 clinic-brand-text" />
-                  {date ? `Available Timings on ${date}` : 'Select an available green date above'}
+                  {date ? `Available Timings on ${formatDate(date, dateFormat)}` : 'Select an available green date above'}
                 </p>
                 {slotWindows.length > 0 && (
                   <span className="text-[11px] font-mono-num text-slate-500 text-right">
@@ -499,7 +501,7 @@ export const PatientPortalView: React.FC<Props> = ({
                 </div>
               ) : openSlotsOnly.length === 0 ? (
                 <p className="text-xs text-amber-700 dark:text-amber-300 py-2">
-                  No open slots remaining for this doctor on {date}. Please choose another green date.
+                  No open slots remaining for this doctor on {formatDate(date, dateFormat)}. Please choose another green date.
                 </p>
               ) : (
                 <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto pr-1">
@@ -539,7 +541,7 @@ export const PatientPortalView: React.FC<Props> = ({
               {bookingBusy
                 ? 'Booking Slot...'
                 : startTime
-                  ? `Confirm Slot (${date} at ${formatTime12h(startTime)})`
+                  ? `Confirm Slot (${formatDate(date, dateFormat)} at ${formatTime12h(startTime)})`
                   : 'Select an Available Time Slot'}
             </button>
           </form>
@@ -573,8 +575,12 @@ export const PatientPortalView: React.FC<Props> = ({
                 {
                   key: 'dates',
                   header: 'Duration',
-                  exportValue: (s) => `${s.start_date} to ${s.end_date}`,
-                  render: (s) => <span className="font-mono-num text-xs text-slate-500">{s.start_date} → {s.end_date}</span>,
+                  exportValue: (s) => `${formatDate(s.start_date, dateFormat)} to ${formatDate(s.end_date, dateFormat)}`,
+                  render: (s) => (
+                    <span className="font-mono-num text-xs text-slate-500">
+                      {formatDate(s.start_date, dateFormat)} → {formatDate(s.end_date, dateFormat)}
+                    </span>
+                  ),
                 },
                 {
                   key: 'actions',
@@ -708,10 +714,10 @@ export const PatientPortalView: React.FC<Props> = ({
                 {
                   key: 'appointment_date',
                   header: 'Date & Time',
-                  exportValue: (a) => `${a.appointment_date} ${formatTimeRange12h(a.start_time, a.end_time, ' - ')}`,
+                  exportValue: (a) => `${formatDate(a.appointment_date, dateFormat)} ${formatTimeRange12h(a.start_time, a.end_time, ' - ')}`,
                   render: (a) => (
                     <span className="font-mono-num text-xs font-semibold">
-                      {a.appointment_date} · {formatTimeRange12h(a.start_time, a.end_time)}
+                      {formatDate(a.appointment_date, dateFormat)} · {formatTimeRange12h(a.start_time, a.end_time)}
                     </span>
                   ),
                 },
@@ -818,6 +824,7 @@ export const PatientPortalView: React.FC<Props> = ({
         <PrescriptionPrintModal
           data={previewRx}
           lang={lang}
+          dateFormat={dateFormat}
           canSign={false}
           onClose={() => setPreviewRx(null)}
         />

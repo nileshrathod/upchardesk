@@ -9,6 +9,12 @@ import {
   seedReferenceData,
 } from '../worker/db/sqlite-d1-adapter.ts';
 import type { WorkerEnv } from '../worker/types.ts';
+import {
+  calculateAgeLabel,
+  formatDate,
+  maskDateInput,
+  parseFormattedDate,
+} from '../src/lib/date.ts';
 
 let db: LocalSqliteD1Adapter;
 let env: WorkerEnv;
@@ -1126,6 +1132,70 @@ describe('UpcharDesk Multi-Clinic Healthcare SaaS — Security, Isolation & Clin
     });
     expect(nextPat.status).toBe(201);
     expect(nextPat.json.patientCode).not.toBe(family.json.patientCode);
+  });
+
+  it('21. Clinic regional date format defaults to DD/MM/YYYY, is configurable per clinic, and date/age utilities parse cleanly', async () => {
+    const clinicAToken = await login('dr.mehta@arogyavaidya.example');
+    const clinicBToken = await login('dr.joshi@prakritikendra.example');
+
+    // Default date format is DD/MM/YYYY (India) in settings and /api/auth/me
+    const initSettings = await req('/api/clinic/settings', { token: clinicAToken });
+    expect(initSettings.status).toBe(200);
+    expect(initSettings.json.settings.date_format).toBe('DD/MM/YYYY');
+
+    const initMe = await req('/api/auth/me', { token: clinicAToken });
+    expect(initMe.status).toBe(200);
+    expect(initMe.json.activeClinic.date_format).toBe('DD/MM/YYYY');
+
+    // Invalid date format is rejected (400)
+    const invalidFmt = await req('/api/clinic/settings', {
+      method: 'PATCH',
+      token: clinicAToken,
+      body: { dateFormat: 'DD.MM.YY' },
+    });
+    expect(invalidFmt.status).toBe(400);
+
+    // Clinic A updates date format to MM/DD/YYYY -> persists for Clinic A only
+    const updateFmt = await req('/api/clinic/settings', {
+      method: 'PATCH',
+      token: clinicAToken,
+      body: { dateFormat: 'MM/DD/YYYY' },
+    });
+    expect(updateFmt.status).toBe(200);
+
+    const meA = await req('/api/auth/me', { token: clinicAToken });
+    expect(meA.json.activeClinic.date_format).toBe('MM/DD/YYYY');
+
+    // Clinic B remains isolated on DD/MM/YYYY
+    const meB = await req('/api/auth/me', { token: clinicBToken });
+    expect(meB.json.activeClinic.date_format).toBe('DD/MM/YYYY');
+
+    // Restore Clinic A back to DD/MM/YYYY
+    const restoreFmt = await req('/api/clinic/settings', {
+      method: 'PATCH',
+      token: clinicAToken,
+      body: { dateFormat: 'DD/MM/YYYY' },
+    });
+    expect(restoreFmt.status).toBe(200);
+
+    // Unit checks on keyboard masking, strict parsing, formatting, and age calculation
+    expect(formatDate('2020-12-05', 'DD/MM/YYYY')).toBe('05/12/2020');
+    expect(formatDate('2020-12-05', 'DD-MM-YYYY')).toBe('05-12-2020');
+    expect(formatDate('2020-12-05', 'MM/DD/YYYY')).toBe('12/05/2020');
+    expect(formatDate('2020-12-05', 'YYYY-MM-DD')).toBe('2020-12-05');
+
+    expect(maskDateInput('05122020', 'DD/MM/YYYY')).toBe('05/12/2020');
+    expect(maskDateInput('05122020', 'DD-MM-YYYY')).toBe('05-12-2020');
+    expect(parseFormattedDate('05/12/2020', 'DD/MM/YYYY')).toBe('2020-12-05');
+    expect(parseFormattedDate('05122020', 'DD/MM/YYYY')).toBe('2020-12-05');
+    expect(parseFormattedDate('29/02/2024', 'DD/MM/YYYY')).toBe('2024-02-29'); // leap year
+    expect(parseFormattedDate('29/02/2025', 'DD/MM/YYYY')).toBeNull(); // non-leap year invalid
+    expect(parseFormattedDate('12/25/2020', 'MM/DD/YYYY')).toBe('2020-12-25');
+
+    expect(calculateAgeLabel('2020-12-12', new Date(2027, 0, 1))).toBe('6 yrs');
+    expect(calculateAgeLabel('2026-08-01', new Date(2027, 0, 1))).toBe('5 mos');
+    expect(calculateAgeLabel('2025-09-01', new Date(2027, 0, 1))).toBe('1 yr 4 mos');
+    expect(calculateAgeLabel('2030-01-01', new Date(2027, 0, 1))).toBe('');
   });
 });
 

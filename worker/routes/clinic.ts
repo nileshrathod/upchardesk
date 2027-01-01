@@ -162,6 +162,7 @@ const updateSettingsSchema = z.object({
   email: z.string().email().optional(),
   timezone: z.string().max(60).optional(),
   defaultLanguage: z.enum(['en', 'gu']).optional(),
+  dateFormat: z.enum(['DD/MM/YYYY', 'DD-MM-YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD']).optional(),
   primaryColor: hexColorSchema.optional(),
   secondaryColor: hexColorSchema.optional(),
   logoUrl: z.string().max(350_000).optional(),
@@ -273,6 +274,7 @@ clinicRoutes.patch('/api/clinic/settings', async (c) => {
          reminder_hours_before = COALESCE(?, reminder_hours_before),
          checkin_prompt_enabled = COALESCE(?, checkin_prompt_enabled),
          followup_reminder_enabled = COALESCE(?, followup_reminder_enabled),
+         date_format = COALESCE(?, date_format),
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
      WHERE clinic_id = ?`
   )
@@ -294,6 +296,7 @@ clinicRoutes.patch('/api/clinic/settings', async (c) => {
       d.reminderHoursBefore ?? null,
       d.checkinPromptEnabled === undefined ? null : d.checkinPromptEnabled ? 1 : 0,
       d.followupReminderEnabled === undefined ? null : d.followupReminderEnabled ? 1 : 0,
+      d.dateFormat ?? null,
       clinicId
     )
     .run();

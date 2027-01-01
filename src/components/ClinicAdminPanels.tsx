@@ -29,12 +29,21 @@ import {
 } from '../lib/clinicTheme.ts';
 import type { ClinicThemeConfig, PaletteColors } from '../lib/clinicTheme.ts';
 import { formatTenDigitPhone, toCanonicalIndianPhone } from '../lib/phone.ts';
-import { formatTimeRange12h } from '../lib/time.ts';
+import { formatTime12h, formatTimeRange12h } from '../lib/time.ts';
+import {
+  DATE_FORMAT_OPTIONS,
+  formatDate,
+  formatDateTime,
+  getTodayIsoLocal,
+  normalizeDateFormat,
+} from '../lib/date.ts';
+import type { DateFormatOption } from '../lib/date.ts';
 import { UpcharDeskLogo, UpcharDeskPrintLogo } from './UpcharDeskLogo.tsx';
 import { LogoCropperModal } from './LogoCropperModal.tsx';
 import { DataTable } from './DataTable.tsx';
 import { ClinicQrCodeCard } from './ClinicQrCodeCard.tsx';
 import { IndianPhoneInput } from './IndianPhoneInput.tsx';
+import { DateInput } from './DateInput.tsx';
 
 interface AdminProps {
   section: 'staff' | 'reports' | 'settings' | 'billing' | 'audit';
@@ -42,6 +51,7 @@ interface AdminProps {
   clinic?: Record<string, any>;
   resolvedTheme?: 'light' | 'dark';
   branding?: ClinicPrintBranding;
+  dateFormat?: DateFormatOption;
   lang: Language;
   permissions: string[];
   onFeedback: (msg: string, isError?: boolean) => void;
@@ -64,11 +74,13 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
   clinic,
   resolvedTheme = 'light',
   branding,
+  dateFormat,
   lang,
   permissions,
   onFeedback,
   onRefreshSession,
 }) => {
+  const effectiveDateFormat: DateFormatOption = dateFormat ?? normalizeDateFormat(clinic?.date_format);
   // Staff
   const [staff, setStaff] = useState<any[]>([]);
   const [showAddStaff, setShowAddStaff] = useState(false);
@@ -107,8 +119,8 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
   const [reportDoctorId, setReportDoctorId] = useState<string>('');
   const [reportStatus, setReportStatus] = useState<'all' | 'consulted' | 'completed' | 'cancelled' | 'no_show'>('all');
   const [reportAllTime, setReportAllTime] = useState<boolean>(false);
-  const [fromDate, setFromDate] = useState(`${new Date().toISOString().slice(0, 7)}-01`);
-  const [toDate, setToDate] = useState(new Date().toISOString().slice(0, 10));
+  const [fromDate, setFromDate] = useState(`${getTodayIsoLocal().slice(0, 7)}-01`);
+  const [toDate, setToDate] = useState(getTodayIsoLocal());
 
   // Settings & White-Label Studio
   const [settingsData, setSettingsData] = useState<any>(null);
@@ -118,6 +130,7 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
   const [paletteTab, setPaletteTab] = useState<'light' | 'dark'>('light');
   const [logoLightDraft, setLogoLightDraft] = useState('');
   const [logoDarkDraft, setLogoDarkDraft] = useState('');
+  const [dateFormatDraft, setDateFormatDraft] = useState<DateFormatOption>(effectiveDateFormat);
   const [cropperTarget, setCropperTarget] = useState<'light' | 'dark' | null>(null);
   const [savingBrand, setSavingBrand] = useState(false);
 
@@ -164,6 +177,7 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
         setThemeDraft(parsed);
         setLogoLightDraft(res?.settings?.logo_url || '');
         setLogoDarkDraft(res?.settings?.dark_logo_url || '');
+        setDateFormatDraft(normalizeDateFormat(res?.settings?.date_format));
       } else if (section === 'billing') {
         const res = await apiRequest('/api/clinic/subscription');
         setBillingData(res);
@@ -717,7 +731,7 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
                 {clinicName || 'Clinic Operational Report'}
               </h1>
               <p className="text-xs text-slate-600 font-mono-num">
-                Reporting Period: {fromDate} to {toDate}
+                Reporting Period: {formatDate(fromDate, effectiveDateFormat)} to {formatDate(toDate, effectiveDateFormat)}
               </p>
             </div>
           </div>
@@ -821,24 +835,28 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
               <option value="cancelled">Cancelled Only</option>
               <option value="no_show">No-Show Only</option>
             </select>
-            <input
-              type="date"
+            <DateInput
               value={fromDate}
-              onChange={(e) => {
+              onChange={(val) => {
                 setReportAllTime(false);
-                setFromDate(e.target.value);
+                setFromDate(val);
               }}
-              className="px-3 py-1.5 text-xs font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+              format={effectiveDateFormat}
+              compact
+              ariaLabel="Report From Date"
+              className="w-36"
             />
             <span className="text-xs text-slate-500">to</span>
-            <input
-              type="date"
+            <DateInput
               value={toDate}
-              onChange={(e) => {
+              onChange={(val) => {
                 setReportAllTime(false);
-                setToDate(e.target.value);
+                setToDate(val);
               }}
-              className="px-3 py-1.5 text-xs font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+              format={effectiveDateFormat}
+              compact
+              ariaLabel="Report To Date"
+              className="w-36"
             />
             {report && (
               <>
@@ -899,7 +917,7 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
 
             <DataTable
               title="Doctor Daily Consultation Count (By Day, Date & OPD Hours)"
-              subtitle={`Period: ${fromDate} to ${toDate}${reportDoctorId ? ' · Filtered Doctor' : ' · All Clinic Doctors'}`}
+              subtitle={`Period: ${reportAllTime ? 'All Time' : `${formatDate(fromDate, effectiveDateFormat)} to ${formatDate(toDate, effectiveDateFormat)}`}${reportDoctorId ? ' · Filtered Doctor' : ' · All Clinic Doctors'}`}
               exportFileName={`doctor-daily-consultation-summary-${fromDate}-to-${toDate}`}
               data={docReport.byDoctorAndDate || []}
               getRowKey={(r, idx) => `${r.doctor_id}-${r.date}-${idx}`}
@@ -912,13 +930,13 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
                   header: 'Date & Day',
                   exportValue: (r) => {
                     const day = new Date(`${r.date}T00:00:00Z`).toLocaleDateString('en-IN', { weekday: 'short', timeZone: 'UTC' });
-                    return `${r.date} (${day})`;
+                    return `${formatDate(r.date, effectiveDateFormat)} (${day})`;
                   },
                   render: (r) => {
                     const day = new Date(`${r.date}T00:00:00Z`).toLocaleDateString('en-IN', { weekday: 'short', timeZone: 'UTC' });
                     return (
                       <span className="font-mono-num text-xs font-semibold">
-                        {r.date} <span className="text-slate-500 font-normal">({day})</span>
+                        {formatDate(r.date, effectiveDateFormat)} <span className="text-slate-500 font-normal">({day})</span>
                       </span>
                     );
                   },
@@ -937,10 +955,15 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
                 {
                   key: 'time_span',
                   header: 'Consultation Hours',
-                  exportValue: (r) => `${r.first_slot_time || '—'} to ${r.last_slot_time || '—'}`,
+                  exportValue: (r) =>
+                    r.first_slot_time && r.last_slot_time
+                      ? `${formatTime12h(r.first_slot_time)} to ${formatTime12h(r.last_slot_time)}`
+                      : '—',
                   render: (r) => (
                     <span className="font-mono-num text-xs text-slate-600 dark:text-slate-300">
-                      {r.first_slot_time || '—'}–{r.last_slot_time || '—'}
+                      {r.first_slot_time && r.last_slot_time
+                        ? formatTimeRange12h(r.first_slot_time, r.last_slot_time)
+                        : '—'}
                     </span>
                   ),
                 },
@@ -979,7 +1002,7 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
 
             <DataTable
               title="Detailed Patient-by-Patient Consultation Log (Date & Exact Time)"
-              subtitle={`Exact slot-level patient report for ${fromDate} to ${toDate}`}
+              subtitle={`Exact slot-level patient report for ${reportAllTime ? 'All Time' : `${formatDate(fromDate, effectiveDateFormat)} to ${formatDate(toDate, effectiveDateFormat)}`}`}
               exportFileName={`doctor-detailed-consultations-${fromDate}-to-${toDate}`}
               data={docReport.detailedConsultations || []}
               getRowKey={(r) => r.id}
@@ -990,10 +1013,10 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
                 {
                   key: 'appointment_date',
                   header: 'Date & Time',
-                  exportValue: (r) => `${r.appointment_date} ${formatTimeRange12h(r.start_time, r.end_time, ' - ')}`,
+                  exportValue: (r) => `${formatDate(r.appointment_date, effectiveDateFormat)} ${formatTimeRange12h(r.start_time, r.end_time, ' - ')}`,
                   render: (r) => (
                     <div className="font-mono-num text-xs">
-                      <p className="font-semibold">{r.appointment_date}</p>
+                      <p className="font-semibold">{formatDate(r.appointment_date, effectiveDateFormat)}</p>
                       <p className="text-slate-500">{formatTimeRange12h(r.start_time, r.end_time)}</p>
                     </div>
                   ),
@@ -1082,9 +1105,9 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={report.byDay}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                    <XAxis dataKey="date" tick={{ fontSize: 11 }} />
+                    <XAxis dataKey="date" tick={{ fontSize: 11 }} tickFormatter={(v) => formatDate(v, effectiveDateFormat)} />
                     <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-                    <Tooltip />
+                    <Tooltip labelFormatter={(v) => formatDate(String(v), effectiveDateFormat)} />
                     <Bar dataKey="completed" name="Completed" fill={reportPrimary} radius={[4, 4, 0, 0]} />
                     <Bar dataKey="total" name="Total Scheduled" fill="#94a3b8" radius={[4, 4, 0, 0]} />
                   </BarChart>
@@ -1098,7 +1121,7 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
 
             <DataTable
               title="Daily Operational Breakdown"
-              subtitle={`Reporting period: ${fromDate} to ${toDate}`}
+              subtitle={`Reporting period: ${reportAllTime ? 'All Time' : `${formatDate(fromDate, effectiveDateFormat)} to ${formatDate(toDate, effectiveDateFormat)}`}`}
               exportFileName={`clinic-report-${fromDate}-to-${toDate}`}
               data={report.byDay || []}
               getRowKey={(row, idx) => `${row.date}-${idx}`}
@@ -1109,8 +1132,8 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
                 {
                   key: 'date',
                   header: 'Date',
-                  exportValue: (r) => r.date,
-                  render: (r) => <span className="font-mono-num font-medium">{r.date}</span>,
+                  exportValue: (r) => formatDate(r.date, effectiveDateFormat),
+                  render: (r) => <span className="font-mono-num font-medium">{formatDate(r.date, effectiveDateFormat)}</span>,
                 },
                 {
                   key: 'total',
@@ -1547,6 +1570,7 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
                   phone: fd.get('phone'),
                   address: fd.get('address'),
                   defaultLanguage: fd.get('defaultLanguage'),
+                  dateFormat: dateFormatDraft,
                   appointmentDurationMinutes: Number(fd.get('duration')),
                   prescriptionHeaderNote: fd.get('headerNote'),
                   prescriptionFooterNote: fd.get('footerNote'),
@@ -1557,7 +1581,7 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
                   reminderHoursBefore: Number(fd.get('reminderHoursBefore')) || 24,
                 },
               });
-              onFeedback('Clinic profile, QR booking mode, and reminder preferences updated.');
+              onFeedback(`Clinic profile, regional date format (${dateFormatDraft}), and reminder preferences updated.`);
               await onRefreshSession();
               load();
             } catch (err: any) {
@@ -1566,7 +1590,7 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
           }}
           className="clinic-card-surface border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4"
         >
-          <h3 className="text-sm font-semibold">Clinic Profile, QR Booking Mode &amp; Letterhead Details</h3>
+          <h3 className="text-sm font-semibold">Clinic Profile, Regional Date Format, QR Booking Mode &amp; Letterhead Details</h3>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium mb-1">Clinic / Hospital Name</label>
@@ -1586,6 +1610,30 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
                 <option value="en">English</option>
                 <option value="gu">ગુજરાતી (Gujarati)</option>
               </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                Regional Date Format <span className="text-slate-400 font-normal">(Applies to all calendars &amp; screens)</span>
+              </label>
+              <select
+                name="dateFormat"
+                disabled={!canManageSettings}
+                value={dateFormatDraft}
+                onChange={(e) => setDateFormatDraft(normalizeDateFormat(e.target.value))}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                {DATE_FORMAT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label} — {opt.regionHint}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Live preview of today&apos;s date:{' '}
+                <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                  {formatDate(getTodayIsoLocal(), dateFormatDraft)}
+                </span>
+              </p>
             </div>
             <div>
               <label className="block text-xs font-medium mb-1">Default Slot Minutes</label>
@@ -1731,7 +1779,7 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
               <p className="text-xs text-slate-500">Current Plan</p>
               <h3 className="text-xl font-display font-bold">{billingData.subscription?.plan_name}</h3>
               <p className="text-xs font-mono-num text-slate-500 mt-1">
-                Status: {billingData.subscription?.status} · Period ends {billingData.subscription?.current_period_end}
+                Status: {billingData.subscription?.status} · Period ends {formatDate(billingData.subscription?.current_period_end, effectiveDateFormat)}
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -1792,10 +1840,10 @@ export const ClinicAdminPanels: React.FC<AdminProps> = ({
           {
             key: 'created_at',
             header: 'Timestamp',
-            exportValue: (l) => String(l.created_at || '').slice(0, 19).replace('T', ' '),
+            exportValue: (l) => formatDateTime(l.created_at, effectiveDateFormat),
             render: (l) => (
               <span className="font-mono-num text-xs text-slate-500">
-                {String(l.created_at || '').slice(0, 19).replace('T', ' ')}
+                {formatDateTime(l.created_at, effectiveDateFormat)}
               </span>
             ),
           },

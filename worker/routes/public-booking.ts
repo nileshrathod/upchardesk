@@ -46,6 +46,7 @@ interface ResolvedPublicClinic {
   appointment_duration_minutes: number;
   reminder_enabled: number;
   reminder_hours_before: number;
+  date_format?: string;
 }
 
 async function resolvePublicBookingClinic(
@@ -69,7 +70,7 @@ async function resolvePublicBookingClinic(
               c.phone, c.timezone, c.default_language, c.status,
               cs.primary_color, cs.secondary_color, cs.logo_url, cs.dark_logo_url,
               cs.theme_config_json, cs.patient_self_booking_enabled, cs.appointment_duration_minutes,
-              cs.reminder_enabled, cs.reminder_hours_before
+              cs.reminder_enabled, cs.reminder_hours_before, cs.date_format
        FROM clinics c
        LEFT JOIN clinic_settings cs ON cs.clinic_id = c.id
        WHERE LOWER(c.public_booking_id) = ? AND c.deleted_at IS NULL`
@@ -232,6 +233,7 @@ publicBookingRoutes.get('/api/public/book/:publicId', async (c) => {
       phone: clinicPhone,
       timezone: clinic.timezone || 'Asia/Kolkata',
       defaultLanguage: clinic.default_language || 'en',
+      dateFormat: clinic.date_format || 'DD/MM/YYYY',
       supportedLanguages: ['en', 'gu'],
       bookingConfirmationMode: clinic.booking_confirmation_mode || 'auto_confirm',
       bookingInstructions:

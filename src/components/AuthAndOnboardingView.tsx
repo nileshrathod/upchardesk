@@ -4,8 +4,10 @@ import { apiRequest, setSessionToken } from '../lib/api.ts';
 import type { Language } from '../i18n/translations.ts';
 import { resolveClinicLogoUrl } from '../lib/clinicTheme.ts';
 import { toCanonicalIndianPhone } from '../lib/phone.ts';
+import { calculateAgeLabel, getTodayIsoLocal, normalizeDateFormat } from '../lib/date.ts';
 import { UpcharDeskLogo } from './UpcharDeskLogo.tsx';
 import { IndianPhoneInput } from './IndianPhoneInput.tsx';
+import { DateInput } from './DateInput.tsx';
 
 interface Props {
   initialMode: 'login' | 'register-clinic' | 'register-patient' | 'resume-onboarding';
@@ -112,6 +114,12 @@ export const AuthAndOnboardingView: React.FC<Props> = ({
   const [patPassword, setPatPassword] = useState('');
   const [patLang, setPatLang] = useState<'en' | 'gu'>('gu');
   const [patConsent, setPatConsent] = useState(true);
+  const selectedRegClinic =
+    matchedQrClinic ||
+    resolvedClinic ||
+    clinics.find((c) => c.slug === patClinicSlug) ||
+    null;
+  const patDateFormat = normalizeDateFormat(selectedRegClinic?.date_format);
 
   useEffect(() => {
     if (resolvedClinic) {
@@ -383,16 +391,37 @@ export const AuthAndOnboardingView: React.FC<Props> = ({
         )}
 
         {/* LOGIN */}
-        {mode === 'login' && (
+        {mode === 'login' && (() => {
+          const loginClinic = initialClinicSlug
+            ? clinics.find((c) => c.slug === initialClinicSlug) || null
+            : null;
+          const loginClinicLogo = loginClinic ? resolveClinicLogoUrl(loginClinic, resolvedTheme) : null;
+          return (
           <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
             <form
               onSubmit={handleLogin}
-              className="md:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-7 space-y-4"
+              className={`${appEnv !== 'production' ? 'md:col-span-7' : 'md:col-span-8 md:col-start-3'} bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-7 space-y-4`}
             >
               <div className="pb-2 flex justify-center">
-                <UpcharDeskLogo variant="stacked" className="h-24 w-auto" />
+                {loginClinicLogo ? (
+                  <img
+                    src={loginClinicLogo}
+                    alt={`${loginClinic?.name} logo`}
+                    className="h-20 max-w-[220px] object-contain"
+                  />
+                ) : (
+                  <UpcharDeskLogo variant="stacked" className="h-24 w-auto" />
+                )}
               </div>
-              <h1 className="text-xl font-display font-bold text-center">Doctor Login &amp; Clinic Portal</h1>
+              <h1 className="text-xl font-display font-bold text-center">
+                {loginClinic ? loginClinic.name : 'Doctor Login & Clinic Portal'}
+              </h1>
+              {loginClinic && (
+                <p className="text-xs font-medium text-emerald-800 dark:text-emerald-400 text-center">
+                  {[loginClinic.city, loginClinic.state].filter(Boolean).join(', ')}
+                  {loginClinic.clinic_code ? ` · ${loginClinic.clinic_code}` : ''}
+                </p>
+              )}
               <p className="text-xs text-slate-500 dark:text-slate-400 text-center">
                 Doctors, receptionists, and clinic staff can sign in with Email or Mobile. Patients can sign in with their 10-digit mobile number.
               </p>
@@ -500,7 +529,8 @@ export const AuthAndOnboardingView: React.FC<Props> = ({
               </div>
             )}
           </div>
-        )}
+          );
+        })()}
 
         {/* CLINIC REGISTRATION & 9-STEP ONBOARDING WIZARD */}
         {(mode === 'register-clinic' || mode === 'resume-onboarding') && (
@@ -509,7 +539,7 @@ export const AuthAndOnboardingView: React.FC<Props> = ({
               <div>
                 <h1 className="text-xl font-display font-bold">Clinic Onboarding Wizard</h1>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Progress is persisted in Cloudflare D1 — you can safely resume anytime.
+                  Your progress is saved automatically — you can safely resume anytime.
                 </p>
               </div>
               <span className="font-mono-num text-xs font-semibold text-emerald-800 dark:text-emerald-400">
@@ -957,12 +987,23 @@ export const AuthAndOnboardingView: React.FC<Props> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium mb-1">Date of Birth (Optional)</label>
-                  <input
-                    type="date"
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-medium">
+                      Date of Birth ({patDateFormat}) <span className="text-slate-400 font-normal">(Optional)</span>
+                    </label>
+                    {calculateAgeLabel(patDob) && (
+                      <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[11px] font-mono-num font-semibold text-emerald-800 dark:text-emerald-300">
+                        Age: {calculateAgeLabel(patDob)}
+                      </span>
+                    )}
+                  </div>
+                  <DateInput
                     value={patDob}
-                    onChange={(e) => setPatDob(e.target.value)}
-                    className="w-full px-3 py-2 text-sm font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    onChange={setPatDob}
+                    format={patDateFormat}
+                    isBirthDate
+                    max={getTodayIsoLocal()}
+                    ariaLabel="Date of Birth"
                   />
                 </div>
 
