@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 296" width="420" height="296" role="img" aria-label="UpcharDesk, Clinic Management Simplified">
+  <defs>
+    <mask id="ud-gray-base-mask">
+      <rect x="0" y="0" width="420" height="296" fill="#FFFFFF" />
+      <rect x="184" y="173" width="52" height="5" rx="2.5" fill="#000000" />
+    </mask>
+  </defs>
+
+  <!-- Laptop Screen Bezel (Charcoal Gray - Ink-Friendly) -->
+  <path
+    d="M 118 162 L 118 58 A 14 14 0 0 1 132 44 L 288 44 A 14 14 0 0 1 302 58 L 302 162"
+    fill="none"
+    stroke="#3A3F47"
+    stroke-width="11"
+    stroke-linejoin="round"
+  />
+
+  <!-- Laptop Base with transparent center notch -->
+  <path
+    d="M 96 167 L 324 167 L 324 171 A 15 15 0 0 1 309 186 L 111 186 A 15 15 0 0 1 96 171 Z"
+    fill="#3A3F47"
+    mask="url(#ud-gray-base-mask)"
+  />
+
+  <!-- Patient Profile Silhouette (Charcoal Gray) -->
+  <circle cx="163" cy="82" r="14" fill="#3A3F47" />
+  <path
+    d="M 140 120 L 140 115 C 140 105 149 99 163 99 C 177 99 186 105 186 115 L 186 120 A 4 4 0 0 1 182 124 L 144 124 A 4 4 0 0 1 140 120 Z"
+    fill="#3A3F47"
+  />
+
+  <!-- Two Patient Info Bars Below Avatar (Medium Gray) -->
+  <rect x="140" y="133" width="46" height="6.5" rx="3.25" fill="#8A9099" />
+  <rect x="140" y="146" width="46" height="6.5" rx="3.25" fill="#8A9099" />
+
+  <!-- Three Patient Record Lines (Medium Gray) -->
+  <rect x="200" y="75" width="48" height="6.5" rx="3.25" fill="#8A9099" />
+  <rect x="200" y="90" width="66" height="6.5" rx="3.25" fill="#8A9099" />
+  <rect x="200" y="105" width="66" height="6.5" rx="3.25" fill="#8A9099" />
+
+  <!-- Monochrome ECG Heartbeat Waveform -->
+  <path
+    d="M 200 144 L 221 144 L 227 137 L 235 121 L 244 155 L 251 140 L 257 144 L 276 144"
+    fill="none"
+    stroke="#4B515A"
+    stroke-width="5.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Overlapping Grayscale Medical Cross Badge -->
+  <circle cx="294" cy="54" r="30" fill="#FFFFFF" stroke="#4B515A" stroke-width="6.5" />
+  <rect x="287.5" y="36" width="13" height="36" rx="1.5" fill="#4B515A" />
+  <rect x="276" y="47.5" width="36" height="13" rx="1.5" fill="#4B515A" />
+
+  <!-- Wordmark: UpcharDesk (Charcoal + Slate Gray) -->
+  <text
+    x="210"
+    y="243"
+    text-anchor="middle"
+    font-family="'Plus Jakarta Sans', 'Noto Sans', 'DejaVu Sans', system-ui, -apple-system, sans-serif"
+    font-size="54"
+    font-weight="800"
+    letter-spacing="-1.2"
+  >
+    <tspan fill="#2F343B">Upchar</tspan><tspan fill="#69707A">Desk</tspan>
+  </text>
+
+  <!-- Tagline with Gray Accent Rules -->
+  <rect x="46" y="269" width="36" height="3.2" rx="1.6" fill="#8A9099" />
+  <text
+    x="210"
+    y="276"
+    text-anchor="middle"
+    font-family="'DM Sans', 'Noto Sans', 'DejaVu Sans', system-ui, -apple-system, sans-serif"
+    font-size="16.5"
+    font-weight="500"
+    letter-spacing="0.2"
+    fill="#2F343B"
+  >Clinic Management Simplified</text>
+  <rect x="338" y="269" width="36" height="3.2" rx="1.6" fill="#8A9099" />
+</svg>

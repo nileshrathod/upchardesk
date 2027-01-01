@@ -1,0 +1,55 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "upchardesk",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-01-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "upchardesk-db",
+      "database_id": "527b54db-843e-42a0-a037-37666ba095ab",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "triggers": {
+    "crons": ["*/15 * * * *"]
+  },
+  "vars": {
+    "APP_ENV": "development",
+    "WHATSAPP_API_VERSION": "v21.0",
+    "PAYMENT_PROVIDER": "manual"
+  },
+  "env": {
+    "production": {
+      "name": "upchardesk",
+      "workers_dev": true,
+      "vars": {
+        "APP_ENV": "production",
+        "WHATSAPP_API_VERSION": "v21.0",
+        "PAYMENT_PROVIDER": "manual"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "upchardesk-db",
+          "database_id": "527b54db-843e-42a0-a037-37666ba095ab",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "triggers": {
+        "crons": ["*/15 * * * *"]
+      }
+    }
+  }
+}

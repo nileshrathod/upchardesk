@@ -1,0 +1,6 @@
+{
+  "name": "VaidyaDesk — Multi-Clinic BAMS Healthcare SaaS",
+  "description": "Multi-tenant Ayurvedic clinic management SaaS platform for BAMS doctors in India, built for Cloudflare Workers and D1 with English and Gujarati support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1050 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import path from 'node:path';
+import fs from 'node:fs';
+import workerApp from '../worker/app.ts';
+import {
+  LocalSqliteD1Adapter,
+  applyMigrations,
+  seedDevelopmentDemoData,
+  seedReferenceData,
+} from '../worker/db/sqlite-d1-adapter.ts';
+import type { WorkerEnv } from '../worker/types.ts';
+
+let db: LocalSqliteD1Adapter;
+let env: WorkerEnv;
+
+async function req(
+  urlPath: string,
+  options: { method?: string; token?: string; body?: unknown; headers?: Record<string, string> } = {}
+) {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...options.headers,
+  };
+  if (options.token) headers['Authorization'] = `Bearer ${options.token}`;
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+
+  const request = new Request(`http://localhost:3000${urlPath}`, {
+    method: options.method ?? 'GET',
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+  const res = await workerApp.fetch(request, env);
+  const json = await res.json().catch(() => ({}));
+  return { status: res.status, json };
+}
+
+async function login(email: string, password = 'ClinicDemo#2026'): Promise<string> {
+  const res = await req('/api/auth/login', { method: 'POST', body: { email, password } });
+  expect(res.status).toBe(200);
+  return res.json.token;
+}
+
+beforeAll(async () => {
+  db = new LocalSqliteD1Adapter(':memory:');
+  await applyMigrations(db, path.resolve(process.cwd(), 'migrations'));
+  await seedReferenceData(db);
+  await seedDevelopmentDemoData(db);
+
+  env = {
+    DB: db,
+    APP_ENV: 'development',
+    PRIMARY_DOMAIN: 'localhost:3000',
+    SESSION_SECRET: 'test-session-signing-secret',
+    PAYMENT_PROVIDER: 'manual',
+  };
+});
+
+afterAll(() => {
+  db.close();
+});
+
+describe('UpcharDesk Multi-Clinic Healthcare SaaS — Security, Isolation & Clinical Workflows', () => {
+  it('1. Health check verifies Cloudflare D1-compatible database connectivity', async () => {
+    const res = await req('/api/health');
+    expect(res.status).toBe(200);
+    expect(res.json.status).toBe('ok');
+  });
+
+  it('2. Login, session verification, and logout revoke active token', async () => {
+    const token = await login('dr.mehta@arogyavaidya.example');
+    const me = await req('/api/auth/me', { token });
+    expect(me.status).toBe(200);
+    expect(me.json.activeClinicId).toBe('clinic_arogya');
+
+    const out = await req('/api/auth/logout', { method: 'POST', token });
+    expect(out.status).toBe(200);
+
+    const afterLogout = await req('/api/auth/me', { token });
+    expect(afterLogout.status).toBe(401);
+  });
+
+  it('3. STRICT CROSS-TENANT ISOLATION (Negative Tests): Clinic B cannot read, edit, or spoof Clinic A data', async () => {
+    const clinicBToken = await login('dr.joshi@prakritikendra.example');
+
+    // Attempt to read Clinic A patient directly
+    const patAttempt = await req('/api/patients/pat_a_1', { token: clinicBToken });
+    expect(patAttempt.status).toBe(404);
+
+    // Attempt to spoof X-Clinic-Id header to Clinic A
+    const spoofHeader = await req('/api/patients', {
+      token: clinicBToken,
+      headers: { 'X-Clinic-Id': 'clinic_arogya' },
+    });
+    expect(spoofHeader.status).toBe(403);
+
+    // Attempt to read Clinic A prescription
+    const rxAttempt = await req('/api/prescriptions/rx_a_1', { token: clinicBToken });
+    expect(rxAttempt.status).toBe(404);
+
+    // Attempt to mutate Clinic A appointment
+    const apptAttempt = await req('/api/appointments/apt_a_2', {
+      method: 'PATCH',
+      token: clinicBToken,
+      body: { status: 'cancelled' },
+    });
+    expect(apptAttempt.status).toBe(404);
+
+    // Attempt to switch active clinic to Clinic A without membership
+    const switchAttempt = await req('/api/auth/switch-clinic', {
+      method: 'POST',
+      token: clinicBToken,
+      body: { clinicId: 'clinic_arogya' },
+    });
+    expect(switchAttempt.status).toBe(403);
+  });
+
+  it('4. RBAC Enforcement: Receptionist cannot create/sign prescriptions or read clinical encounters', async () => {
+    const recToken = await login('reception@arogyavaidya.example');
+
+    // Permitted: view patient list (without restricted clinical fields)
+    const patRes = await req('/api/patients/pat_a_1', { token: recToken });
+    expect(patRes.status).toBe(200);
+    expect(patRes.json.canSeeClinical).toBe(false);
+    expect(patRes.json.encounters).toEqual([]);
+    expect(patRes.json.prescriptions).toEqual([]);
+
+    // Denied: view consultations
+    const encRes = await req('/api/encounters', { token: recToken });
+    expect(encRes.status).toBe(403);
+
+    // Denied: create prescription
+    const rxCreate = await req('/api/prescriptions', {
+      method: 'POST',
+      token: recToken,
+      body: {
+        patientId: 'pat_a_1',
+        language: 'en',
+        items: [{ medicineName: 'Triphala', dosage: '3g', frequency: 'OD', duration: '7 days' }],
+      },
+    });
+    expect(rxCreate.status).toBe(403);
+  });
+
+  it('5. Clinic Registration & Multi-Step Onboarding Wizard creates isolated tenant', async () => {
+    const reg = await req('/api/auth/register-clinic', {
+      method: 'POST',
+      body: {
+        ownerName: 'Dr. Bhavin Trivedi',
+        email: 'bhavin@sanjeevani.example',
+        phone: '+91 98250 77001',
+        password: 'StrongPassword#2026',
+        clinicName: 'Sanjeevani Ayurveda Clinic',
+        city: 'Rajkot',
+        state: 'Gujarat',
+        address: 'Kalawad Road, Rajkot',
+        defaultLanguage: 'gu',
+        planCode: 'starter',
+        legalAccepted: true,
+      },
+    });
+    expect(reg.status).toBe(201);
+    expect(reg.json.devVerificationCode).toHaveLength(6);
+
+    const token = reg.json.token;
+    const verify = await req('/api/auth/verify-email', {
+      method: 'POST',
+      token,
+      body: { code: reg.json.devVerificationCode },
+    });
+    expect(verify.status).toBe(200);
+
+    const step4 = await req('/api/onboarding/step', {
+      method: 'POST',
+      token,
+      body: {
+        step: 4,
+        doctor: {
+          displayName: 'Dr. Bhavin Trivedi',
+          qualifications: 'BAMS',
+          registrationNumber: 'G-AYU-30911',
+        },
+      },
+    });
+    expect(step4.status).toBe(200);
+
+    const step9 = await req('/api/onboarding/step', {
+      method: 'POST',
+      token,
+      body: { step: 9 },
+    });
+    expect(step9.status).toBe(200);
+    expect(step9.json.onboardingCompleted).toBe(true);
+  });
+
+  it('6. Patient creation with Unicode Gujarati text & duplicate warning', async () => {
+    const token = await login('dr.mehta@arogyavaidya.example');
+    const created = await req('/api/patients', {
+      method: 'POST',
+      token,
+      body: {
+        fullName: 'કિરણભાઈ પટેલ',
+        phone: '+91 98250 55111',
+        preferredLanguage: 'gu',
+        allergies: 'કોઈ એલર્જી નથી',
+        existingConditions: 'સંધિવાત (Sandhivata)',
+      },
+    });
+    expect(created.status).toBe(201);
+
+    const dup = await req('/api/patients/check-duplicate', {
+      method: 'POST',
+      token,
+      body: { phone: '+91 98250 55111', fullName: 'કિરણભાઈ પટેલ' },
+    });
+    expect(dup.status).toBe(200);
+    expect(dup.json.potentialDuplicates.length).toBeGreaterThanOrEqual(1);
+    expect(dup.json.potentialDuplicates[0].full_name).toBe('કિરણભાઈ પટેલ');
+  });
+
+  it('7. Appointment booking & server-side overlap conflict prevention', async () => {
+    const token = await login('reception@arogyavaidya.example');
+    const futureDate = '2027-01-15';
+
+    const first = await req('/api/appointments', {
+      method: 'POST',
+      token,
+      body: {
+        patientId: 'pat_a_1',
+        doctorId: 'doc_arogya_1',
+        appointmentDate: futureDate,
+        startTime: '11:00',
+        reason: 'Initial Prakriti evaluation',
+      },
+    });
+    expect(first.status).toBe(201);
+
+    // Attempt overlapping booking for same doctor & slot -> 409 Conflict
+    const overlap = await req('/api/appointments', {
+      method: 'POST',
+      token,
+      body: {
+        patientId: 'pat_a_2',
+        doctorId: 'doc_arogya_1',
+        appointmentDate: futureDate,
+        startTime: '11:10',
+        reason: 'Conflicting slot',
+      },
+    });
+    expect(overlap.status).toBe(409);
+  });
+
+  it('8. Consultation immutability after finalization & formal append-only amendment', async () => {
+    const token = await login('dr.mehta@arogyavaidya.example');
+    const enc = await req('/api/encounters', {
+      method: 'POST',
+      token,
+      body: {
+        patientId: 'pat_a_2',
+        chiefComplaint: 'Knee stiffness in morning (સંધિવાત)',
+        prakritiAssessment: 'Vata-Kapha',
+        dietaryAdvice: 'Warm sesame oil massage & warm food',
+      },
+    });
+    expect(enc.status).toBe(201);
+    const encId = enc.json.id;
+
+    const fin = await req(`/api/encounters/${encId}/finalize`, { method: 'POST', token });
+    expect(fin.status).toBe(200);
+
+    // Direct overwrite must be rejected with 409
+    const overwrite = await req(`/api/encounters/${encId}`, {
+      method: 'PATCH',
+      token,
+      body: { chiefComplaint: 'Silently altered complaint' },
+    });
+    expect(overwrite.status).toBe(409);
+
+    // Formal amendment succeeds and records audit trail
+    const amend = await req(`/api/encounters/${encId}/amend`, {
+      method: 'POST',
+      token,
+      body: { reason: 'Added follow-up lab note', content: 'Serum uric acid within normal limits.' },
+    });
+    expect(amend.status).toBe(201);
+  });
+
+  it('9. Gujarati Prescription creation, HMAC signing, versioning & schedule review flag', async () => {
+    const token = await login('dr.mehta@arogyavaidya.example');
+    const draft = await req('/api/prescriptions', {
+      method: 'POST',
+      token,
+      body: {
+        patientId: 'pat_a_1',
+        language: 'gu',
+        diagnosisSummary: 'ઊર્ધ્વગ અમ્લપિત્ત',
+        items: [
+          {
+            medicineName: 'ત્રિફળા ચૂર્ણ',
+            dosage: '૩ ગ્રામ',
+            frequency: 'રાત્રે સૂતા પહેલા',
+            duration: '૧૫ દિવસ',
+            anupana: 'હૂંફાળું પાણી',
+          },
+        ],
+      },
+    });
+    expect(draft.status).toBe(201);
+    const rxId = draft.json.id;
+
+    const signed = await req(`/api/prescriptions/${rxId}/finalize`, { method: 'POST', token });
+    expect(signed.status).toBe(200);
+    expect(signed.json.signatureHash).toBeTruthy();
+
+    // Link a medicine schedule to finalized prescription
+    const sched = await req('/api/schedules', {
+      method: 'POST',
+      token,
+      body: {
+        patientId: 'pat_a_1',
+        prescriptionId: rxId,
+        medicineName: 'ત્રિફળા ચૂર્ણ',
+        doseInstructions: '૩ ગ્રામ હૂંફાળા પાણી સાથે',
+        timesOfDay: ['21:30'],
+        startDate: '2026-12-31',
+        endDate: '2027-01-15',
+      },
+    });
+    expect(sched.status).toBe(201);
+
+    // Revise prescription -> creates v2 and preserves v1 + flags schedule needs_review
+    const rev = await req(`/api/prescriptions/${rxId}/revise`, {
+      method: 'POST',
+      token,
+      body: {
+        items: [
+          {
+            medicineName: 'ત્રિફળા ચૂર્ણ',
+            dosage: '૨ ગ્રામ',
+            frequency: 'રાત્રે સૂતા પહેલા',
+            duration: '૧૫ દિવસ',
+          },
+        ],
+      },
+    });
+    expect(rev.status).toBe(201);
+    expect(rev.json.version).toBe(2);
+  });
+
+  it('10. Notification duplicate prevention (idempotency) & queue processing', async () => {
+    const token = await login('dr.mehta@arogyavaidya.example');
+    const idem = `test_idem_${Date.now()}`;
+
+    const job1 = await req('/api/notifications/jobs', {
+      method: 'POST',
+      token,
+      body: {
+        patientId: 'pat_a_1',
+        channel: 'whatsapp',
+        language: 'gu',
+        body: 'એપોઇન્ટમેન્ટ રિમાઇન્ડર',
+        idempotencyKey: idem,
+      },
+    });
+    expect(job1.status).toBe(201);
+    expect(job1.json.deduplicated).toBe(false);
+
+    // Repeat with same idempotencyKey -> deduplicated!
+    const job2 = await req('/api/notifications/jobs', {
+      method: 'POST',
+      token,
+      body: {
+        patientId: 'pat_a_1',
+        channel: 'whatsapp',
+        language: 'gu',
+        body: 'એપોઇન્ટમેન્ટ રિમાઇન્ડર',
+        idempotencyKey: idem,
+      },
+    });
+    expect(job2.status).toBe(200);
+    expect(job2.json.deduplicated).toBe(true);
+    expect(job2.json.id).toBe(job1.json.id);
+
+    const proc = await req('/api/notifications/process', { method: 'POST', token });
+    expect(proc.status).toBe(200);
+    expect(proc.json.summary.processed).toBeGreaterThanOrEqual(1);
+  });
+
+  it('11. Subscription entitlement checks block Starter plan from exceeding doctor limit or live WhatsApp', async () => {
+    // Clinic B (Prakriti) is on Starter plan (max_doctors = 1, already has 1 doctor, whatsapp_integration disabled)
+    const tokenB = await login('dr.joshi@prakritikendra.example');
+
+    const secondDoctor = await req('/api/clinic/staff', {
+      method: 'POST',
+      token: tokenB,
+      body: {
+        fullName: 'Dr. Extra Doctor',
+        email: 'extra@prakritikendra.example',
+        phone: '+91 98250 99999',
+        password: 'Password#2026',
+        roleCode: 'doctor',
+      },
+    });
+    expect(secondDoctor.status).toBe(403);
+
+    const liveWa = await req('/api/integrations/whatsapp', {
+      method: 'PUT',
+      token: tokenB,
+      body: { mode: 'live', isEnabled: true, phoneNumberId: '123456' },
+    });
+    expect(liveWa.status).toBe(403);
+  });
+
+  it('12. Super-Admin clinical privacy guard, tenant suspension & data preservation, and clinic export', async () => {
+    const superToken = await login('superadmin@upchardesk.example');
+    const clinicAToken = await login('dr.mehta@arogyavaidya.example');
+
+    // Super admin denied support clinical view without clinic-owner grant
+    const deniedSupport = await req('/api/superadmin/clinics/clinic_arogya/support-view', { token: superToken });
+    expect(deniedSupport.status).toBe(403);
+
+    // Clinic A owner grants 24h support access
+    const grant = await req('/api/clinic/support-grants', {
+      method: 'POST',
+      token: clinicAToken,
+      body: { purpose: 'Verify Gujarati prescription printing issue', hours: 24 },
+    });
+    expect(grant.status).toBe(201);
+
+    // Now super admin support view succeeds
+    const allowedSupport = await req('/api/superadmin/clinics/clinic_arogya/support-view', { token: superToken });
+    expect(allowedSupport.status).toBe(200);
+    expect(allowedSupport.json.summary.patient_count).toBeGreaterThanOrEqual(2);
+
+    // Authorized clinic data export
+    const exp = await req('/api/clinic/export', { token: clinicAToken });
+    expect(exp.status).toBe(200);
+    expect(exp.json.patients.length).toBeGreaterThanOrEqual(2);
+
+    // Suspend Clinic B -> blocks Clinic B access while preserving records
+    const tokenB = await login('dr.joshi@prakritikendra.example');
+    const suspend = await req('/api/superadmin/clinics/clinic_prakriti/status', {
+      method: 'PATCH',
+      token: superToken,
+      body: { status: 'suspended', reason: 'Invoice overdue' },
+    });
+    expect(suspend.status).toBe(200);
+
+    const blockedB = await req('/api/patients', { token: tokenB });
+    expect(blockedB.status).toBe(403);
+
+    // Reactivate Clinic B -> data still intact!
+    const reactivate = await req('/api/superadmin/clinics/clinic_prakriti/status', {
+      method: 'PATCH',
+      token: superToken,
+      body: { status: 'active' },
+    });
+    expect(reactivate.status).toBe(200);
+
+    const restoredB = await req('/api/patients', { token: tokenB });
+    expect(restoredB.status).toBe(200);
+    expect(restoredB.json.patients.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('13. Cloudflare Wrangler config binds upchardesk-db and fresh migration-only production DB boots safely without WhatsApp secrets', async () => {
+    const raw = fs.readFileSync(path.resolve(process.cwd(), 'wrangler.jsonc'), 'utf8');
+    expect(raw).not.toContain('REPLACE_WITH');
+    const parsed = JSON.parse(raw);
+    expect(parsed.name).toBe('upchardesk');
+    expect(parsed.main).toBe('worker/index.ts');
+    expect(parsed.workers_dev).toBe(true);
+    expect(parsed.d1_databases[0].binding).toBe('DB');
+    expect(parsed.d1_databases[0].database_name).toBe('upchardesk-db');
+    expect(parsed.d1_databases[0].database_id).toBe('527b54db-843e-42a0-a037-37666ba095ab');
+    expect(parsed.env.production.d1_databases[0].binding).toBe('DB');
+    expect(parsed.env.production.d1_databases[0].database_name).toBe('upchardesk-db');
+    expect(parsed.env.production.d1_databases[0].database_id).toBe('527b54db-843e-42a0-a037-37666ba095ab');
+    expect(parsed.assets.directory).toBe('./dist');
+    expect(parsed.assets.run_worker_first).toContain('/api/*');
+    expect(parsed.triggers.crons).toContain('*/15 * * * *');
+
+    // Simulate a clean Cloudflare D1 production database initialized ONLY via SQL migrations 0001..0007
+    // with ZERO demo seed calls and ZERO WhatsApp credentials configured.
+    const freshDb = new LocalSqliteD1Adapter(':memory:');
+    try {
+      const applied = await applyMigrations(freshDb, path.resolve(process.cwd(), 'migrations'));
+      expect(applied.length).toBeGreaterThanOrEqual(7);
+      const prodEnv: WorkerEnv = {
+        DB: freshDb,
+        APP_ENV: 'production',
+        SESSION_SECRET: 'prod-test-secret-only-in-memory',
+        PAYMENT_PROVIDER: 'manual',
+      };
+
+      const healthRes = await workerApp.fetch(new Request('https://upchardesk.example.workers.dev/api/health'), prodEnv);
+      expect(healthRes.status).toBe(200);
+
+      const bootstrapRes = await workerApp.fetch(
+        new Request('https://upchardesk.example.workers.dev/api/public/bootstrap'),
+        prodEnv
+      );
+      expect(bootstrapRes.status).toBe(200);
+      const bootJson = (await bootstrapRes.json()) as any;
+      expect(bootJson.superAdminInitialized).toBe(false);
+      expect(bootJson.plans.length).toBe(3);
+      expect(bootJson.clinics.length).toBe(0);
+
+      // Registering a new clinic works against migration-seeded roles & subscription_plans
+      const regRes = await workerApp.fetch(
+        new Request('https://upchardesk.example.workers.dev/api/auth/register-clinic', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            clinicName: 'Fresh Production Clinic',
+            city: 'Surat',
+            state: 'Gujarat',
+            address: '101 Ring Road, Surat',
+            phone: '9825099887',
+            ownerName: 'Dr. Production Owner',
+            email: 'owner@freshclinic.example',
+            password: 'StrongPassword#2026',
+            planCode: 'starter',
+            legalAccepted: true,
+          }),
+        }),
+        prodEnv
+      );
+      expect(regRes.status).toBe(201);
+
+      // Unconfigured WhatsApp webhook fails safely (503) instead of throwing or falsely accepting
+      const webhookRes = await workerApp.fetch(
+        new Request('https://upchardesk.example.workers.dev/api/webhooks/whatsapp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ entry: [] }),
+        }),
+        prodEnv
+      );
+      expect(webhookRes.status).toBe(503);
+    } finally {
+      freshDb.close();
+    }
+  });
+
+  it('14. Per-clinic white-label theme & logo persistence, strict tenant isolation, and security validation', async () => {
+    const clinicAToken = await login('dr.mehta@arogyavaidya.example');
+    const clinicBToken = await login('dr.joshi@prakritikendra.example');
+    const recAToken = await login('reception@arogyavaidya.example');
+
+    const samplePngDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+    const customTheme = {
+      presetId: 'ayurveda-emerald',
+      light: {
+        primary: '#0F5C4D',
+        secondary: '#148F77',
+        accent: '#C97B2B',
+        surface: '#F4F9F7',
+        card: '#FFFFFF',
+        sidebar: '#0A3B31',
+        text: '#0E2A25',
+      },
+      dark: {
+        primary: '#34D399',
+        secondary: '#2DD4BF',
+        accent: '#F59E0B',
+        surface: '#071714',
+        card: '#0D2420',
+        sidebar: '#04100E',
+        text: '#ECFAF6',
+      },
+    };
+
+    // Security: Reject SVG payload & javascript: URI in logoUrl / darkLogoUrl
+    const svgAttempt = await req('/api/clinic/settings', {
+      method: 'PATCH',
+      token: clinicAToken,
+      body: { logoUrl: 'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+' },
+    });
+    expect(svgAttempt.status).toBe(400);
+
+    const jsAttempt = await req('/api/clinic/settings', {
+      method: 'PATCH',
+      token: clinicAToken,
+      body: { darkLogoUrl: 'javascript:alert(1)' },
+    });
+    expect(jsAttempt.status).toBe(400);
+
+    // RBAC: Receptionist cannot alter hospital theme or logos
+    const recAttempt = await req('/api/clinic/settings', {
+      method: 'PATCH',
+      token: recAToken,
+      body: { themeConfig: customTheme },
+    });
+    expect(recAttempt.status).toBe(403);
+
+    // Valid Clinic A white-label save
+    const saved = await req('/api/clinic/settings', {
+      method: 'PATCH',
+      token: clinicAToken,
+      body: {
+        logoUrl: samplePngDataUrl,
+        darkLogoUrl: samplePngDataUrl,
+        themeConfig: customTheme,
+      },
+    });
+    expect(saved.status).toBe(200);
+
+    // Verify persistence in Clinic A settings & /api/auth/me
+    const settingsA = await req('/api/clinic/settings', { token: clinicAToken });
+    expect(settingsA.status).toBe(200);
+    expect(settingsA.json.settings.logo_url).toBe(samplePngDataUrl);
+    expect(settingsA.json.settings.dark_logo_url).toBe(samplePngDataUrl);
+    expect(settingsA.json.settings.primary_color).toBe('#0F5C4D');
+    expect(JSON.parse(settingsA.json.settings.theme_config_json).presetId).toBe('ayurveda-emerald');
+
+    const meA = await req('/api/auth/me', { token: clinicAToken });
+    expect(meA.status).toBe(200);
+    expect(meA.json.activeClinic.logo_url).toBe(samplePngDataUrl);
+    expect(meA.json.activeClinic.dark_logo_url).toBe(samplePngDataUrl);
+    expect(JSON.parse(meA.json.activeClinic.theme_config_json).dark.primary).toBe('#34D399');
+
+    // Tenant Isolation: Clinic B MUST NOT see or inherit Clinic A's logo or theme
+    const meB = await req('/api/auth/me', { token: clinicBToken });
+    expect(meB.status).toBe(200);
+    expect(meB.json.activeClinic.logo_url).not.toBe(samplePngDataUrl);
+    expect(meB.json.activeClinic.primary_color).not.toBe('#0F5C4D');
+
+    // Reset theme only -> keeps logo, resets theme_config_json & primary_color to default
+    const resetTheme = await req('/api/clinic/settings/reset-branding', {
+      method: 'POST',
+      token: clinicAToken,
+      body: { scope: 'theme' },
+    });
+    expect(resetTheme.status).toBe(200);
+
+    const afterThemeReset = await req('/api/clinic/settings', { token: clinicAToken });
+    expect(afterThemeReset.json.settings.primary_color).toBe('#0B2C66');
+    expect(afterThemeReset.json.settings.theme_config_json).toBe('{}');
+    expect(afterThemeReset.json.settings.logo_url).toBe(samplePngDataUrl);
+
+    // Reset logo only -> clears light & dark logos
+    const resetLogo = await req('/api/clinic/settings/reset-branding', {
+      method: 'POST',
+      token: clinicAToken,
+      body: { scope: 'logo' },
+    });
+    expect(resetLogo.status).toBe(200);
+
+    const afterLogoReset = await req('/api/clinic/settings', { token: clinicAToken });
+    expect(afterLogoReset.json.settings.logo_url).toBe('');
+    expect(afterLogoReset.json.settings.dark_logo_url).toBe('');
+
+    // Re-apply and reset all
+    await req('/api/clinic/settings', {
+      method: 'PATCH',
+      token: clinicAToken,
+      body: { logoUrl: samplePngDataUrl, themeConfig: customTheme },
+    });
+    const resetAll = await req('/api/clinic/settings/reset-branding', {
+      method: 'POST',
+      token: clinicAToken,
+      body: { scope: 'all' },
+    });
+    expect(resetAll.status).toBe(200);
+
+    const afterAllReset = await req('/api/clinic/settings', { token: clinicAToken });
+    expect(afterAllReset.json.settings.primary_color).toBe('#0B2C66');
+    expect(afterAllReset.json.settings.theme_config_json).toBe('{}');
+    expect(afterAllReset.json.settings.logo_url).toBe('');
+    expect(afterAllReset.json.settings.dark_logo_url).toBe('');
+  });
+
+  it('15. Unique Clinic QR code lookup, +91 mobile-only patient registration (no email), mobile login & optional report email', async () => {
+    // Public QR code lookup resolves Clinic A directly
+    const qrLookup = await req('/api/public/clinics/by-code/AROGYA-01');
+    expect(qrLookup.status).toBe(200);
+    expect(qrLookup.json.clinic.id).toBe('clinic_arogya');
+    expect(qrLookup.json.clinic.clinic_code).toBe('AROGYA-01');
+
+    // Invalid clinic code returns 404
+    const badQr = await req('/api/public/clinics/by-code/NO-SUCH-99');
+    expect(badQr.status).toBe(404);
+
+    // Patient registers via clinicCode with ONLY a 10-digit +91 phone number (email omitted)
+    const regRes = await req('/api/auth/register-patient', {
+      method: 'POST',
+      body: {
+        clinicCode: 'AROGYA-01',
+        fullName: 'Rameshbhai Desai',
+        phone: '+91 98765 43210',
+        email: '',
+        password: 'Password#2026',
+        preferredLanguage: 'gu',
+        consentClinicalRecords: true,
+      },
+    });
+    expect(regRes.status).toBe(201);
+    expect(regRes.json.token).toBeTruthy();
+
+    // Duplicate +91 mobile number (even formatted differently) is rejected with 409
+    const dupRes = await req('/api/auth/register-patient', {
+      method: 'POST',
+      body: {
+        clinicCode: 'AROGYA-01',
+        fullName: 'Duplicate Phone Patient',
+        phone: '9876543210',
+        password: 'Password#2026',
+        consentClinicalRecords: true,
+      },
+    });
+    expect(dupRes.status).toBe(409);
+
+    // Patient signs in using ONLY their 10-digit mobile number (no email required)
+    const mobileLogin = await req('/api/auth/login', {
+      method: 'POST',
+      body: {
+        identifier: '9876543210',
+        password: 'Password#2026',
+      },
+    });
+    expect(mobileLogin.status).toBe(200);
+    expect(mobileLogin.json.token).toBeTruthy();
+    const patientToken = mobileLogin.json.token;
+
+    // Patient overview confirms mobile-only profile (empty email)
+    const overview = await req('/api/patient-portal/overview', { token: patientToken });
+    expect(overview.status).toBe(200);
+    expect(overview.json.patient.email).toBe('');
+    expect(overview.json.patient.phone).toBe('9876543210');
+
+    // Patient optionally adds an email later and requests report delivery
+    const queueEmail = await req('/api/patient-portal/email-reports', {
+      method: 'POST',
+      token: patientToken,
+      body: { email: 'ramesh.family@example.com' },
+    });
+    expect(queueEmail.status).toBe(201);
+    expect(queueEmail.json.email).toBe('ramesh.family@example.com');
+
+    const overviewAfter = await req('/api/patient-portal/overview', { token: patientToken });
+    expect(overviewAfter.json.patient.email).toBe('ramesh.family@example.com');
+  });
+
+  it('16. Doctor custom weekly & alternate-date availability strictly governs patient booking slots', async () => {
+    const clinicAToken = await login('dr.mehta@arogyavaidya.example');
+    const clinicBToken = await login('dr.joshi@prakritikendra.example');
+    const patientLogin = await req('/api/auth/login', {
+      method: 'POST',
+      body: { identifier: '9876543210', password: 'Password#2026' },
+    });
+    const patientToken = patientLogin.json.token;
+
+    // Cross-tenant security: Clinic B cannot edit Clinic A's doctor availability
+    const crossTenantEdit = await req('/api/clinic/availability/weekly', {
+      method: 'PUT',
+      token: clinicBToken,
+      body: {
+        doctorId: 'doc_arogya_1',
+        sessions: [{ dayOfWeek: 1, startTime: '10:00', endTime: '12:00' }],
+      },
+    });
+    expect(crossTenantEdit.status).toBe(404);
+
+    // Doctor sets custom weekly schedule: ONLY Mon (1) & Wed (3), 10:00–11:00 (20-min slots)
+    const weeklySave = await req('/api/clinic/availability/weekly', {
+      method: 'PUT',
+      token: clinicAToken,
+      body: {
+        doctorId: 'doc_arogya_1',
+        slotDurationMinutes: 20,
+        sessions: [
+          { dayOfWeek: 1, startTime: '10:00', endTime: '11:00' },
+          { dayOfWeek: 3, startTime: '10:00', endTime: '11:00' },
+        ],
+      },
+    });
+    expect(weeklySave.status).toBe(200);
+
+    // Pick a future Tuesday (2027-02-02 is Tuesday) — doctor is NOT scheduled on Tuesday
+    const tuesdaySlots = await req('/api/patient-portal/slots?doctorId=doc_arogya_1&date=2027-02-02', {
+      token: patientToken,
+    });
+    expect(tuesdaySlots.status).toBe(200);
+    expect(tuesdaySlots.json.slots).toHaveLength(0);
+
+    // Patient attempting to book on unscheduled Tuesday MUST be rejected (409)
+    const rejectTue = await req('/api/patient-portal/appointments', {
+      method: 'POST',
+      token: patientToken,
+      body: {
+        doctorId: 'doc_arogya_1',
+        appointmentDate: '2027-02-02',
+        startTime: '10:00',
+        reason: 'Trying unscheduled day',
+      },
+    });
+    expect(rejectTue.status).toBe(409);
+
+    // Patient attempting to book outside doctor's Monday hours (15:00 on Mon 2027-02-01) MUST be rejected (409)
+    const rejectOutside = await req('/api/patient-portal/appointments', {
+      method: 'POST',
+      token: patientToken,
+      body: {
+        doctorId: 'doc_arogya_1',
+        appointmentDate: '2027-02-01',
+        startTime: '15:00',
+        reason: 'Outside doctor hours',
+      },
+    });
+    expect(rejectOutside.status).toBe(409);
+
+    // Doctor adds a custom Sunday clinic on 2027-02-07 (11:00–12:00)
+    const customDateSave = await req('/api/clinic/availability/date-schedule', {
+      method: 'POST',
+      token: clinicAToken,
+      body: {
+        doctorId: 'doc_arogya_1',
+        dates: ['2027-02-07'],
+        sessions: [{ startTime: '11:00', endTime: '12:00', slotDurationMinutes: 30 }],
+        note: 'Special Sunday OPD',
+      },
+    });
+    expect(customDateSave.status).toBe(201);
+
+    // Monthly calendar reflects custom Sunday availability
+    const calRes = await req('/api/patient-portal/doctor-calendar?doctorId=doc_arogya_1&month=2027-02', {
+      token: patientToken,
+    });
+    expect(calRes.status).toBe(200);
+    const feb7 = calRes.json.days.find((d: any) => d.date === '2027-02-07');
+    expect(feb7?.status).toBe('available');
+    expect(feb7?.availableCount).toBe(2);
+
+    // Patient books the doctor's published Sunday 11:00 slot -> succeeds!
+    const okBook = await req('/api/patient-portal/appointments', {
+      method: 'POST',
+      token: patientToken,
+      body: {
+        doctorId: 'doc_arogya_1',
+        appointmentDate: '2027-02-07',
+        startTime: '11:00',
+        reason: 'Joint pain consultation',
+      },
+    });
+    expect(okBook.status).toBe(201);
+    expect(okBook.json.endTime).toBe('11:30');
+  });
+
+  it('17. Doctor emergency cancellation with note cancels affected visits and Doctor Daily Consultation Report counts accurately', async () => {
+    const clinicAToken = await login('dr.mehta@arogyavaidya.example');
+    const patientLogin = await req('/api/auth/login', {
+      method: 'POST',
+      body: { identifier: '9876543210', password: 'Password#2026' },
+    });
+    const patientToken = patientLogin.json.token;
+
+    // Preview affected appointments on 2027-02-07 (should show the 11:00 booking from test 16)
+    const preview = await req(
+      '/api/clinic/availability/affected-appointments?doctorId=doc_arogya_1&date=2027-02-07',
+      { token: clinicAToken }
+    );
+    expect(preview.status).toBe(200);
+    expect(preview.json.affected.length).toBeGreaterThanOrEqual(1);
+
+    // Doctor marks 2027-02-07 Emergency Unavailable with mandatory cancellation note
+    const emergency = await req('/api/clinic/availability/emergency-cancel', {
+      method: 'POST',
+      token: clinicAToken,
+      body: {
+        doctorId: 'doc_arogya_1',
+        date: '2027-02-07',
+        fullDay: true,
+        reason: 'Urgent hospital emergency surgery — please reschedule for Monday.',
+        cancelAffectedAppointments: true,
+      },
+    });
+    expect(emergency.status).toBe(201);
+    expect(emergency.json.cancelledCount).toBeGreaterThanOrEqual(1);
+
+    // Patient overview shows cancelled appointment WITH the doctor's cancellation note & alert
+    const patOverview = await req('/api/patient-portal/overview', { token: patientToken });
+    const cancelledAppt = patOverview.json.appointments.find((a: any) => a.appointment_date === '2027-02-07');
+    expect(cancelledAppt?.status).toBe('cancelled');
+    expect(cancelledAppt?.cancellation_reason).toContain('Urgent hospital emergency surgery');
+
+    // New booking on blocked 2027-02-07 is now rejected (409)
+    const blockedBook = await req('/api/patient-portal/appointments', {
+      method: 'POST',
+      token: patientToken,
+      body: {
+        doctorId: 'doc_arogya_1',
+        appointmentDate: '2027-02-07',
+        startTime: '11:30',
+        reason: 'Should fail',
+      },
+    });
+    expect(blockedBook.status).toBe(409);
+
+    // Book & complete an appointment on Monday 2027-02-01 at 10:00, then verify Doctor Daily Consultation Report
+    const monBook = await req('/api/clinic/dashboard?date=2027-02-01', { token: clinicAToken });
+    expect(monBook.status).toBe(200);
+
+    const monAppt = await req('/api/appointments', {
+      method: 'POST',
+      token: clinicAToken,
+      body: {
+        patientId: 'pat_a_1',
+        doctorId: 'doc_arogya_1',
+        appointmentDate: '2027-02-01',
+        startTime: '10:00',
+        visitType: 'follow_up',
+        reason: 'Nadi Pariksha follow-up',
+      },
+    });
+    expect(monAppt.status).toBe(201);
+
+    const markDone = await req(`/api/appointments/${monAppt.json.id}`, {
+      method: 'PATCH',
+      token: clinicAToken,
+      body: { status: 'completed' },
+    });
+    expect(markDone.status).toBe(200);
+
+    // Doctor Daily Consultation Count & Detailed Report
+    const docReport = await req(
+      '/api/clinic/reports/doctor-consultations?from=2027-02-01&to=2027-02-07&doctorId=doc_arogya_1',
+      { token: clinicAToken }
+    );
+    expect(docReport.status).toBe(200);
+    expect(docReport.json.summary.totalConsulted).toBeGreaterThanOrEqual(1);
+    expect(docReport.json.summary.cancelledCount).toBeGreaterThanOrEqual(1);
+
+    const feb1Row = docReport.json.byDoctorAndDate.find((r: any) => r.date === '2027-02-01');
+    expect(feb1Row).toBeTruthy();
+    expect(Number(feb1Row.consulted_count)).toBe(1);
+    expect(feb1Row.first_slot_time).toBe('10:00');
+
+    const detailedMatch = docReport.json.detailedConsultations.find((r: any) => r.id === monAppt.json.id);
+    expect(detailedMatch?.start_time).toBe('10:00');
+    expect(detailedMatch?.status).toBe('completed');
+    expect(detailedMatch?.patient_phone).toMatch(/^\d{10}$/);
+
+    // Unrestricted multi-year range (10-year span — no 3/6-month cap) with status=consulted
+    const multiYearReport = await req(
+      '/api/clinic/reports/doctor-consultations?from=2020-01-01&to=2030-12-31&doctorId=doc_arogya_1&status=consulted',
+      { token: clinicAToken }
+    );
+    expect(multiYearReport.status).toBe(200);
+    expect(multiYearReport.json.detailedConsultations.some((r: any) => r.id === monAppt.json.id)).toBe(true);
+    expect(
+      multiYearReport.json.detailedConsultations.every((r: any) =>
+        ['checked_in', 'in_consultation', 'completed'].includes(r.status)
+      )
+    ).toBe(true);
+
+    // All-time unrestricted mode (allTime=1)
+    const allTimeReport = await req(
+      '/api/clinic/reports/doctor-consultations?allTime=1&status=consulted',
+      { token: clinicAToken }
+    );
+    expect(allTimeReport.status).toBe(200);
+    expect(allTimeReport.json.summary.totalConsulted).toBeGreaterThanOrEqual(1);
+    expect(allTimeReport.json.detailedConsultations.some((r: any) => r.id === monAppt.json.id)).toBe(true);
+  });
+
+  it('18. Clinic owner can edit staff details & doctor credentials (and cross-clinic staff edits are blocked)', async () => {
+    const clinicAToken = await login('dr.mehta@arogyavaidya.example');
+    const clinicBToken = await login('dr.joshi@prakritikendra.example');
+
+    const staffList = await req('/api/clinic/staff', { token: clinicAToken });
+    expect(staffList.status).toBe(200);
+    const doctorMember = staffList.json.staff.find((s: any) => Boolean(s.doctor_profile_id));
+    expect(doctorMember).toBeTruthy();
+
+    // Update doctor's full name, phone, qualifications, registration number, specialization, fee, and slot duration
+    const updateRes = await req(`/api/clinic/staff/${doctorMember.id}`, {
+      method: 'PATCH',
+      token: clinicAToken,
+      body: {
+        fullName: 'Dr. Arvind Mehta (Senior)',
+        phone: '+919825011223',
+        qualifications: 'MBBS, MD (General Medicine)',
+        registrationNumber: 'GJ-MED-90811',
+        specialization: 'Internal Medicine',
+        consultationFeeInr: 650,
+        slotDurationMinutes: 20,
+      },
+    });
+    expect(updateRes.status).toBe(200);
+
+    const updatedList = await req('/api/clinic/staff', { token: clinicAToken });
+    const refreshed = updatedList.json.staff.find((s: any) => s.id === doctorMember.id);
+    expect(refreshed.full_name).toBe('Dr. Arvind Mehta (Senior)');
+    expect(refreshed.qualifications).toBe('MBBS, MD (General Medicine)');
+    expect(refreshed.registration_number).toBe('GJ-MED-90811');
+    expect(refreshed.specialization).toBe('Internal Medicine');
+    expect(Number(refreshed.consultation_fee_inr)).toBe(650);
+
+    // Cross-clinic staff edit attempt by Clinic B MUST return 404
+    const crossEdit = await req(`/api/clinic/staff/${doctorMember.id}`, {
+      method: 'PATCH',
+      token: clinicBToken,
+      body: { fullName: 'Hijacked Name' },
+    });
+    expect(crossEdit.status).toBe(404);
+  });
+
+  it('19. Clinic appointment booking enforces doctor availability calendar (blocks unscheduled days & out-of-window times)', async () => {
+    const clinicAToken = await login('dr.mehta@arogyavaidya.example');
+
+    // Sunday 2027-02-07 was closed in test 17 and Sunday 2027-02-14 has no weekly schedule -> both disabled on calendar & return 409
+    const calRes = await req('/api/appointments/doctor-calendar?doctorId=doc_arogya_1&month=2027-02', {
+      token: clinicAToken,
+    });
+    expect(calRes.status).toBe(200);
+    const feb7 = calRes.json.days.find((d: any) => d.date === '2027-02-07');
+    const feb14 = calRes.json.days.find((d: any) => d.date === '2027-02-14');
+    expect(feb7?.status).toBe('closed');
+    expect(feb14?.status).toBe('unavailable');
+
+    const sundayBook = await req('/api/appointments', {
+      method: 'POST',
+      token: clinicAToken,
+      body: {
+        patientId: 'pat_a_1',
+        doctorId: 'doc_arogya_1',
+        appointmentDate: '2027-02-14',
+        startTime: '10:00',
+        reason: 'Attempt on unavailable Sunday',
+      },
+    });
+    expect(sundayBook.status).toBe(409);
+
+    // Out-of-window time (22:00 on an available Monday 2027-02-08) -> returns 409
+    const lateNightBook = await req('/api/appointments', {
+      method: 'POST',
+      token: clinicAToken,
+      body: {
+        patientId: 'pat_a_1',
+        doctorId: 'doc_arogya_1',
+        appointmentDate: '2027-02-08',
+        startTime: '22:00',
+        reason: 'Attempt outside doctor OPD hours',
+      },
+    });
+    expect(lateNightBook.status).toBe(409);
+  });
+});
+

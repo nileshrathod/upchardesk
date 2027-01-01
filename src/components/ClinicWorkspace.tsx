@@ -1,0 +1,1935 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  LayoutDashboard,
+  Users,
+  Calendar,
+  CalendarClock,
+  Stethoscope,
+  FileText,
+  Bell,
+  UserCog,
+  BarChart3,
+  Settings,
+  CreditCard,
+  Shield,
+  LogOut,
+  Menu,
+  X,
+  Plus,
+  AlertTriangle,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RefreshCw,
+  MessageSquare,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+} from 'lucide-react';
+import { apiRequest } from '../lib/api.ts';
+import type { Language } from '../i18n/translations.ts';
+import { TRANSLATIONS } from '../i18n/translations.ts';
+import { parseClinicThemeConfig, resolveClinicLogoUrl } from '../lib/clinicTheme.ts';
+import type { ClinicPrintBranding } from '../lib/pdf.ts';
+import { formatTenDigitPhone, toCanonicalIndianPhone } from '../lib/phone.ts';
+import { ClinicClinicalPanels } from './ClinicClinicalPanels.tsx';
+import { ClinicAdminPanels } from './ClinicAdminPanels.tsx';
+import { DoctorAvailabilityPanel } from './DoctorAvailabilityPanel.tsx';
+import { IndianPhoneInput } from './IndianPhoneInput.tsx';
+import { UpcharDeskLogo } from './UpcharDeskLogo.tsx';
+import { DataTable } from './DataTable.tsx';
+import { AppointmentWhatsAppDrawer } from './AppointmentWhatsAppDrawer.tsx';
+
+type SectionId =
+  | 'dashboard'
+  | 'patients'
+  | 'appointments'
+  | 'availability'
+  | 'consultations'
+  | 'prescriptions'
+  | 'notifications'
+  | 'staff'
+  | 'reports'
+  | 'settings'
+  | 'billing'
+  | 'audit';
+
+interface DoctorCalendarDay {
+  date: string;
+  dayOfWeek: number;
+  status: 'available' | 'full' | 'closed' | 'unavailable';
+  availableCount: number;
+  totalCount: number;
+  windows: Array<{ startTime: string; endTime: string }>;
+  note?: string;
+}
+
+const BOOK_CAL_HEADERS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function shiftBookingMonth(ym: string, delta: number): string {
+  const [y, m] = ym.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1 + delta, 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function formatBookingMonthLabel(ym: string): string {
+  const [y, m] = ym.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, 1));
+  return dt.toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+
+interface Props {
+  session: any;
+  lang: Language;
+  setLang: (l: Language) => void;
+  theme: 'light' | 'dark' | 'system';
+  resolvedTheme: 'light' | 'dark';
+  setTheme: (th: 'light' | 'dark' | 'system') => void;
+  onLogout: () => void;
+  onRefreshSession: () => Promise<void>;
+}
+
+export const ClinicWorkspace: React.FC<Props> = ({
+  session,
+  lang,
+  setLang,
+  theme,
+  resolvedTheme,
+  setTheme,
+  onLogout,
+  onRefreshSession,
+}) => {
+  const t = TRANSLATIONS[lang];
+  const permissions: string[] = session.permissions ?? [];
+  const clinic = session.activeClinic;
+
+  const activeLogoUrl = resolveClinicLogoUrl(clinic, resolvedTheme);
+  const clinicThemeCfg = useMemo(
+    () => parseClinicThemeConfig(clinic?.theme_config_json, clinic?.primary_color, clinic?.secondary_color),
+    [clinic?.theme_config_json, clinic?.primary_color, clinic?.secondary_color]
+  );
+  const clinicBranding: ClinicPrintBranding = useMemo(
+    () => ({
+      clinicName: clinic?.name || t.brand,
+      logoUrl: clinic?.logo_url || null,
+      primaryColor: clinicThemeCfg.light.primary,
+      secondaryColor: clinicThemeCfg.light.secondary,
+      subtitle: clinic?.city ? `${clinic.city}${clinic.state ? `, ${clinic.state}` : ''}` : undefined,
+    }),
+    [clinic?.name, clinic?.logo_url, clinic?.city, clinic?.state, clinicThemeCfg.light.primary, clinicThemeCfg.light.secondary, t.brand]
+  );
+
+  const [section, setSection] = useState<SectionId>('dashboard');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [feedback, setFeedback] = useState<{ msg: string; isError?: boolean } | null>(null);
+
+  // Dashboard state
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const firstOfMonthIso = `${todayIso.slice(0, 7)}-01`;
+  const [dashView, setDashView] = useState<'today' | 'checked_report'>('today');
+  const [dashDate, setDashDate] = useState(todayIso);
+  const [dashDoctor, setDashDoctor] = useState('');
+  const [dashboard, setDashboard] = useState<any>(null);
+
+  // Unrestricted From-To Date Checked Patients Report on Home Dashboard (no 3/6-month cap)
+  const [checkedFrom, setCheckedFrom] = useState(firstOfMonthIso);
+  const [checkedTo, setCheckedTo] = useState(todayIso);
+  const [checkedAllTime, setCheckedAllTime] = useState(false);
+  const [checkedDoctorId, setCheckedDoctorId] = useState('');
+  const [checkedStatus, setCheckedStatus] = useState<'consulted' | 'all' | 'completed' | 'cancelled' | 'no_show'>('consulted');
+  const [checkedReport, setCheckedReport] = useState<any>(null);
+  const [loadingCheckedReport, setLoadingCheckedReport] = useState(false);
+
+  // Patients state
+  const [patients, setPatients] = useState<any[]>([]);
+  const [showNewPatient, setShowNewPatient] = useState(false);
+  const [duplicateHits, setDuplicateHits] = useState<any[]>([]);
+  const [selectedPatient, setSelectedPatient] = useState<any>(null);
+  const [patForm, setPatForm] = useState({
+    fullName: '',
+    phone: '',
+    email: '',
+    dateOfBirth: '',
+    gender: '' as '' | 'female' | 'male' | 'other' | 'prefer_not_to_say',
+    address: '',
+    preferredLanguage: lang as 'en' | 'gu',
+    allergies: '',
+    existingConditions: '',
+    currentMedicines: '',
+    consentWhatsapp: false,
+  });
+
+  // Appointments state
+  const [calMode, setCalMode] = useState<'day' | 'week' | 'month'>('day');
+  const [calDate, setCalDate] = useState(new Date().toISOString().slice(0, 10));
+  const [appointments, setAppointments] = useState<any[]>([]);
+  const [showBookModal, setShowBookModal] = useState(false);
+  const [cancelTarget, setCancelTarget] = useState<any>(null);
+  const [cancelNote, setCancelNote] = useState('');
+  const [timelineApptId, setTimelineApptId] = useState<string | null>(null);
+  const [refreshingLive, setRefreshingLive] = useState(false);
+  const [bookForm, setBookForm] = useState({
+    patientId: '',
+    doctorId: '',
+    appointmentDate: '',
+    startTime: '',
+    visitType: 'new_consultation' as 'new_consultation' | 'follow_up' | 'panchakarma' | 'teleconsult',
+    reason: '',
+  });
+  const [bookCalMonth, setBookCalMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [bookCalDays, setBookCalDays] = useState<DoctorCalendarDay[]>([]);
+  const [loadingBookCal, setLoadingBookCal] = useState(false);
+  const [availableSlots, setAvailableSlots] = useState<Array<{ startTime: string; endTime: string; available: boolean }>>([]);
+  const [slotWindows, setSlotWindows] = useState<Array<{ startTime: string; endTime: string }>>([]);
+  const [loadingBookSlots, setLoadingBookSlots] = useState(false);
+  const [slotNotice, setSlotNotice] = useState('');
+
+  const showToast = (msg: string, isError = false) => {
+    setFeedback({ msg, isError });
+    window.setTimeout(() => setFeedback(null), 5000);
+  };
+
+  const loadDashboard = async () => {
+    try {
+      const params = new URLSearchParams({ date: dashDate });
+      if (dashDoctor) params.set('doctorId', dashDoctor);
+      const res = await apiRequest(`/api/clinic/dashboard?${params.toString()}`);
+      setDashboard(res);
+      if (!bookForm.doctorId && res.doctors?.[0]?.id) {
+        setBookForm((prev) => ({ ...prev, doctorId: res.doctors[0].id }));
+      }
+    } catch (err: any) {
+      showToast(err.message, true);
+    }
+  };
+
+  const loadPatients = async () => {
+    try {
+      const res = await apiRequest<{ patients: any[] }>('/api/patients?limit=500');
+      setPatients(res.patients);
+    } catch (err: any) {
+      showToast(err.message, true);
+    }
+  };
+
+  const loadAppointments = async () => {
+    try {
+      const base = new Date(`${calDate}T00:00:00Z`);
+      let from = calDate;
+      let to = calDate;
+      if (calMode === 'week') {
+        const end = new Date(base.getTime() + 6 * 86400_000);
+        to = end.toISOString().slice(0, 10);
+      } else if (calMode === 'month') {
+        from = `${calDate.slice(0, 7)}-01`;
+        const endM = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + 1, 0));
+        to = endM.toISOString().slice(0, 10);
+      }
+      const res = await apiRequest<{ appointments: any[] }>(`/api/appointments?from=${from}&to=${to}`);
+      setAppointments(res.appointments);
+    } catch (err: any) {
+      showToast(err.message, true);
+    }
+  };
+
+  const loadCheckedPatientsReport = async () => {
+    setLoadingCheckedReport(true);
+    try {
+      const params = new URLSearchParams();
+      if (checkedAllTime) {
+        params.set('allTime', '1');
+      } else {
+        if (checkedFrom) params.set('from', checkedFrom);
+        if (checkedTo) params.set('to', checkedTo);
+      }
+      if (checkedDoctorId) params.set('doctorId', checkedDoctorId);
+      if (checkedStatus && checkedStatus !== 'all') params.set('status', checkedStatus);
+      const res = await apiRequest(`/api/clinic/reports/doctor-consultations?${params.toString()}`);
+      setCheckedReport(res);
+    } catch (err: any) {
+      showToast(err.message, true);
+    } finally {
+      setLoadingCheckedReport(false);
+    }
+  };
+
+  useEffect(() => {
+    loadDashboard();
+    loadPatients();
+  }, [dashDate, dashDoctor]);
+
+  useEffect(() => {
+    if (section === 'dashboard' && dashView === 'checked_report') {
+      loadCheckedPatientsReport();
+    }
+  }, [section, dashView, checkedFrom, checkedTo, checkedAllTime, checkedDoctorId, checkedStatus]);
+
+  useEffect(() => {
+    if (section === 'appointments') {
+      loadAppointments();
+      loadDashboard();
+      loadPatients();
+    }
+  }, [section, calMode, calDate]);
+
+  // Automatic 20-second polling while on Dashboard Today's Queue or Appointments so incoming QR bookings & WhatsApp replies appear without page reload
+  useEffect(() => {
+    if ((section === 'dashboard' && dashView === 'today') || section === 'appointments') {
+      const id = window.setInterval(() => {
+        if (section === 'dashboard' && dashView === 'today') {
+          loadDashboard();
+        } else if (section === 'appointments') {
+          loadAppointments();
+        }
+      }, 20_000);
+      return () => window.clearInterval(id);
+    }
+    return undefined;
+  }, [section, dashView, dashDate, dashDoctor, calMode, calDate]);
+
+  const handleManualRefresh = async () => {
+    setRefreshingLive(true);
+    try {
+      await loadDashboard();
+      if (section === 'appointments') await loadAppointments();
+    } finally {
+      setRefreshingLive(false);
+    }
+  };
+
+  // Load selected doctor's monthly availability calendar whenever Book Appointment is open or doctor/month changes
+  useEffect(() => {
+    if (!showBookModal || !bookForm.doctorId) {
+      setBookCalDays([]);
+      return;
+    }
+    let cancelled = false;
+    setLoadingBookCal(true);
+    apiRequest<{ days: DoctorCalendarDay[] }>(
+      `/api/appointments/doctor-calendar?doctorId=${encodeURIComponent(bookForm.doctorId)}&month=${encodeURIComponent(bookCalMonth)}`
+    )
+      .then((res) => {
+        if (cancelled) return;
+        const days = res.days ?? [];
+        setBookCalDays(days);
+        setBookForm((prev) => {
+          const currentDay = days.find((d) => d.date === prev.appointmentDate);
+          const currentStillOpen =
+            currentDay && currentDay.date >= todayIso && currentDay.status === 'available';
+          if (currentStillOpen) return prev;
+          const firstOpen = days.find((d) => d.date >= todayIso && d.status === 'available');
+          return {
+            ...prev,
+            appointmentDate: firstOpen ? firstOpen.date : '',
+            startTime: '',
+          };
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBookCalDays([]);
+          setBookForm((prev) => ({ ...prev, appointmentDate: '', startTime: '' }));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingBookCal(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showBookModal, bookForm.doctorId, bookCalMonth, todayIso]);
+
+  // Load slots ONLY for a valid selected doctor + open date
+  useEffect(() => {
+    if (!showBookModal || !bookForm.doctorId || !bookForm.appointmentDate) {
+      setAvailableSlots([]);
+      setSlotWindows([]);
+      setSlotNotice('');
+      return;
+    }
+    let cancelled = false;
+    setLoadingBookSlots(true);
+    apiRequest<{
+      slots: Array<{ startTime: string; endTime: string; available: boolean }>;
+      closedReason?: string;
+      windows?: Array<{ startTime: string; endTime: string }>;
+    }>(
+      `/api/appointments/slots?doctorId=${encodeURIComponent(bookForm.doctorId)}&date=${encodeURIComponent(bookForm.appointmentDate)}`
+    )
+      .then((res) => {
+        if (cancelled) return;
+        setAvailableSlots(res.slots ?? []);
+        setSlotWindows(res.windows ?? []);
+        setSlotNotice(res.closedReason || '');
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAvailableSlots([]);
+          setSlotWindows([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingBookSlots(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showBookModal, bookForm.doctorId, bookForm.appointmentDate]);
+
+  const handleStatusChange = async (apptId: string, status: string, cancellationReason?: string) => {
+    try {
+      await apiRequest(`/api/appointments/${apptId}`, {
+        method: 'PATCH',
+        body: cancellationReason ? { status, cancellationReason } : { status },
+      });
+      showToast(`Appointment marked as ${status.replace('_', ' ')}.`);
+      loadDashboard();
+      if (section === 'appointments') loadAppointments();
+    } catch (err: any) {
+      showToast(err.message, true);
+    }
+  };
+
+  const handleConfirmCancelWithNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelTarget) return;
+    await handleStatusChange(cancelTarget.id, 'cancelled', cancelNote.trim() || 'Cancelled by clinic');
+    setCancelTarget(null);
+    setCancelNote('');
+  };
+
+  const handleCheckDuplicate = async (phoneDigits: string, fullName: string) => {
+    const formattedPhone = phoneDigits.length === 10 ? toCanonicalIndianPhone(phoneDigits) : phoneDigits;
+    if (phoneDigits.length < 8 && fullName.length < 3) return;
+    try {
+      const res = await apiRequest<{ potentialDuplicates: any[] }>('/api/patients/check-duplicate', {
+        method: 'POST',
+        body: { phone: formattedPhone, fullName },
+      });
+      setDuplicateHits(res.potentialDuplicates);
+    } catch {
+      // ignore check error
+    }
+  };
+
+  const handleCreatePatient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (patForm.phone.length !== 10) {
+      showToast('Please enter a valid 10-digit mobile number after +91.', true);
+      return;
+    }
+    try {
+      const res = await apiRequest<{ patientCode: string }>('/api/patients', {
+        method: 'POST',
+        body: {
+          ...patForm,
+          phone: toCanonicalIndianPhone(patForm.phone),
+        },
+      });
+      setShowNewPatient(false);
+      setDuplicateHits([]);
+      setPatForm({
+        fullName: '',
+        phone: '',
+        email: '',
+        dateOfBirth: '',
+        gender: '',
+        address: '',
+        preferredLanguage: lang,
+        allergies: '',
+        existingConditions: '',
+        currentMedicines: '',
+        consentWhatsapp: false,
+      });
+      showToast(`Patient registered (${res.patientCode}).`);
+      loadPatients();
+    } catch (err: any) {
+      showToast(err.message, true);
+    }
+  };
+
+  const openPatientDetail = async (id: string) => {
+    try {
+      const detail = await apiRequest(`/api/patients/${id}`);
+      setSelectedPatient(detail);
+    } catch (err: any) {
+      showToast(err.message, true);
+    }
+  };
+
+  const handleBookAppointment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await apiRequest<{ queueNumber: number }>('/api/appointments', {
+        method: 'POST',
+        body: bookForm,
+      });
+      setShowBookModal(false);
+      showToast(`Appointment booked (Queue #${res.queueNumber}).`);
+      loadDashboard();
+      loadAppointments();
+    } catch (err: any) {
+      showToast(err.message, true);
+    }
+  };
+
+  const rawNavItems: Array<{ id: SectionId; label: string; icon: React.ReactNode; perm?: string }> = [
+    { id: 'dashboard', label: t.nav.dashboard, icon: <LayoutDashboard className="w-4 h-4" /> },
+    { id: 'patients', label: t.nav.patients, icon: <Users className="w-4 h-4" />, perm: 'patients.view' },
+    { id: 'appointments', label: t.nav.appointments, icon: <Calendar className="w-4 h-4" />, perm: 'appointments.view' },
+    { id: 'availability', label: 'Doctor Availability', icon: <CalendarClock className="w-4 h-4" />, perm: 'appointments.view' },
+    { id: 'consultations', label: t.nav.consultations, icon: <Stethoscope className="w-4 h-4" />, perm: 'consultations.view' },
+    { id: 'prescriptions', label: t.nav.prescriptions, icon: <FileText className="w-4 h-4" />, perm: 'prescriptions.view' },
+    { id: 'notifications', label: t.nav.notifications, icon: <Bell className="w-4 h-4" />, perm: 'notifications.view' },
+    { id: 'staff', label: t.nav.staff, icon: <UserCog className="w-4 h-4" />, perm: 'staff.view' },
+    { id: 'reports', label: t.nav.reports, icon: <BarChart3 className="w-4 h-4" />, perm: 'reports.view' },
+    { id: 'settings', label: t.nav.settings, icon: <Settings className="w-4 h-4" />, perm: 'clinic.settings.view' },
+    { id: 'billing', label: t.nav.billing, icon: <CreditCard className="w-4 h-4" />, perm: 'billing.manage' },
+    { id: 'audit', label: t.nav.audit, icon: <Shield className="w-4 h-4" />, perm: 'clinic.audit.view' },
+  ];
+  const navItems = rawNavItems.filter((item) => !item.perm || permissions.includes(item.perm));
+
+  return (
+    <div className="min-h-screen clinic-workspace-surface flex">
+      {/* Sidebar */}
+      <aside
+        className={`no-print fixed inset-y-0 left-0 z-40 clinic-sidebar-surface border-r border-slate-200 dark:border-slate-800 flex flex-col justify-between transition-all lg:translate-x-0 lg:static ${
+          sidebarCollapsed ? 'lg:w-20 w-64' : 'w-64'
+        } ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'}`}
+      >
+        <div>
+          <div className={`h-16 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 ${sidebarCollapsed ? 'lg:px-3 px-4' : 'px-4'}`}>
+            <div className={`flex items-center gap-2.5 min-w-0 ${sidebarCollapsed ? 'lg:mx-auto' : ''}`}>
+              {activeLogoUrl ? (
+                <img
+                  src={activeLogoUrl}
+                  alt={clinic?.name || 'Clinic logo'}
+                  className="h-9 max-w-[110px] rounded-md object-contain shrink-0"
+                />
+              ) : (
+                <UpcharDeskLogo variant="icon" className="h-8 w-8 shrink-0" decorative={!sidebarCollapsed} />
+              )}
+              {!sidebarCollapsed && (
+                <div className="min-w-0">
+                  <p className="font-display font-bold text-sm truncate clinic-brand-text">
+                    {clinic?.name || t.brand}
+                  </p>
+                  <p className="text-[11px] text-slate-500 truncate font-mono-num">
+                    {session.roleCode} · {clinic?.city}
+                  </p>
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              className="lg:hidden p-1.5 text-slate-500"
+              aria-label="Close sidebar"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((prev) => !prev)}
+              className="hidden lg:inline-flex p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+              aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            >
+              {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+            </button>
+          </div>
+
+          <nav className="p-3 space-y-1">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                title={sidebarCollapsed ? item.label : undefined}
+                onClick={() => {
+                  setSection(item.id);
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm rounded-lg transition-colors text-left ${
+                  sidebarCollapsed ? 'lg:justify-center lg:px-2' : ''
+                } ${
+                  section === item.id
+                    ? 'clinic-nav-active'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {item.icon}
+                <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{item.label}</span>
+              </button>
+            ))}
+          </nav>
+        </div>
+
+        {/* Sidebar Footer: White-label or Platform Brand, Language, Theme & Sign Out */}
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3 text-xs">
+          {!sidebarCollapsed ? (
+            <>
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800/80">
+                {activeLogoUrl ? (
+                  <div className="flex items-center gap-2 min-w-0">
+                    <img src={activeLogoUrl} alt={clinic?.name || 'Clinic logo'} className="h-6 max-w-[90px] object-contain shrink-0" />
+                    <span className="text-[11px] font-semibold truncate clinic-brand-text">{clinic?.name}</span>
+                  </div>
+                ) : (
+                  <UpcharDeskLogo variant="horizontal" className="h-7 w-auto" />
+                )}
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">{t.common.languageLabel}</span>
+                <div className="inline-flex p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md">
+                  <button type="button" onClick={() => setLang('en')} className={`px-2 py-0.5 rounded ${lang === 'en' ? 'bg-white dark:bg-slate-700 font-semibold' : ''}`}>EN</button>
+                  <button type="button" onClick={() => setLang('gu')} className={`px-2 py-0.5 rounded ${lang === 'gu' ? 'bg-white dark:bg-slate-700 font-semibold' : ''}`}>ગુ</button>
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">{t.common.themeLabel}</span>
+                <div className="inline-flex p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md">
+                  {(['light', 'dark', 'system'] as const).map((m) => (
+                    <button key={m} type="button" onClick={() => setTheme(m)} className={`px-1.5 py-0.5 rounded capitalize ${theme === m ? 'bg-white dark:bg-slate-700 font-semibold' : ''}`}>
+                      {m[0].toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                <span className="truncate font-medium text-slate-700 dark:text-slate-300">{session.user.full_name}</span>
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="inline-flex items-center gap-1 text-slate-500 hover:text-red-600 whitespace-nowrap"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  {t.nav.signOut}
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="flex flex-col items-center gap-3">
+              {activeLogoUrl ? (
+                <img src={activeLogoUrl} alt={clinic?.name || 'Clinic logo'} className="h-7 w-7 object-contain rounded" />
+              ) : (
+                <UpcharDeskLogo variant="icon" className="h-7 w-7" decorative />
+              )}
+              <button
+                type="button"
+                onClick={onLogout}
+                title={t.nav.signOut}
+                aria-label={t.nav.signOut}
+                className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top Bar (Contextual Breadcrumb + 1 Primary Action) */}
+        <header className="no-print h-16 px-6 clinic-card-surface border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 sticky top-0 z-20">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-2 rounded-lg border border-slate-200 dark:border-slate-800"
+              aria-label="Open menu"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            {activeLogoUrl ? (
+              <img src={activeLogoUrl} alt={clinic?.name || 'Clinic logo'} className="lg:hidden h-7 max-w-[90px] object-contain" />
+            ) : (
+              <UpcharDeskLogo variant="icon" className="lg:hidden h-7 w-7" decorative />
+            )}
+            <p className="text-sm text-slate-500 dark:text-slate-400 truncate">
+              <span className="font-semibold clinic-brand-text">{clinic?.name}</span>
+              <span className="mx-2">/</span>
+              <span className="font-semibold text-slate-900 dark:text-white capitalize">{section}</span>
+            </p>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            {permissions.includes('appointments.manage') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSection('appointments');
+                  setShowBookModal(true);
+                }}
+                className="clinic-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                {t.dashboard.quickBook}
+              </button>
+            )}
+          </div>
+        </header>
+
+        <main className="flex-1 p-6 max-w-7xl w-full mx-auto space-y-6">
+          {feedback && (
+            <div
+              role="status"
+              className={`no-print px-4 py-3 rounded-lg border text-sm ${
+                feedback.isError
+                  ? 'border-red-300 bg-red-50 dark:bg-red-950/40 text-red-800 dark:text-red-300'
+                  : 'border-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-300'
+              }`}
+            >
+              {feedback.msg}
+            </div>
+          )}
+
+          {/* DASHBOARD SECTION */}
+          {section === 'dashboard' && (
+            <div className="space-y-6">
+              <div className="no-print flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-2">
+                  <h1 className="text-xl font-display font-bold">{t.dashboard.title}</h1>
+                  <div className="inline-flex p-1 bg-slate-200/70 dark:bg-slate-900 rounded-lg text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setDashView('today')}
+                      className={`px-3 py-1.5 rounded-md font-semibold transition-colors ${
+                        dashView === 'today'
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Today&apos;s Queue &amp; Overview
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDashView('checked_report')}
+                      className={`px-3 py-1.5 rounded-md font-semibold transition-colors ${
+                        dashView === 'checked_report'
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Checked Patients Report (Any Date Range)
+                    </button>
+                  </div>
+                </div>
+
+                {dashView === 'today' && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleManualRefresh}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${refreshingLive ? 'animate-spin' : ''}`} />
+                      Refresh
+                    </button>
+                    <input
+                      type="date"
+                      value={dashDate}
+                      onChange={(e) => setDashDate(e.target.value)}
+                      className="px-3 py-1.5 text-xs font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                    <select
+                      value={dashDoctor}
+                      onChange={(e) => setDashDoctor(e.target.value)}
+                      className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    >
+                      <option value="">{t.dashboard.allDoctors}</option>
+                      {(dashboard?.doctors ?? []).map((d: any) => (
+                        <option key={d.id} value={d.id}>{d.display_name}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {dashView === 'today' && dashboard && (
+                <>
+                  {(Number(dashboard.stats.waitingTenPlusCount || 0) > 0 || Number(dashboard.stats.pendingApproval || 0) > 0) && (
+                    <div className="no-print flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200">
+                      <div className="flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>
+                          {Number(dashboard.stats.waitingTenPlusCount || 0) > 0 && (
+                            <strong>{dashboard.stats.waitingTenPlusCount} patient(s) reported waiting 10+ minutes. </strong>
+                          )}
+                          {Number(dashboard.stats.pendingApproval || 0) > 0 && (
+                            <span>{dashboard.stats.pendingApproval} QR booking(s) pending clinic approval.</span>
+                          )}
+                        </span>
+                      </div>
+                      <span className="font-mono-num text-[11px] opacity-80">Auto-refreshes every 20s</span>
+                    </div>
+                  )}
+
+                  <div className="no-print grid grid-cols-2 md:grid-cols-5 gap-4">
+                    {[
+                      [t.dashboard.todayAppointments, dashboard.stats.todayTotal],
+                      ['QR Bookings Today', dashboard.stats.qrBookingsToday ?? 0],
+                      ['Pending Approval', dashboard.stats.pendingApproval ?? 0],
+                      ['Patient Arrived (WA)', dashboard.stats.patientReportedArrived ?? 0],
+                      ['Waiting 10+ Min', dashboard.stats.waitingTenPlusCount ?? 0],
+                      [t.dashboard.checkedIn, dashboard.stats.checkedIn],
+                      [t.dashboard.completed, dashboard.stats.completed],
+                      [t.dashboard.cancelledMissed, dashboard.stats.cancelledOrNoShow],
+                      [t.dashboard.upcoming, dashboard.stats.upcomingCount],
+                      [t.dashboard.failedNotifications, dashboard.stats.failedNotifications],
+                    ].map(([label, val]) => (
+                      <div key={String(label)} className="clinic-card-surface p-4 border border-slate-200 dark:border-slate-800 rounded-xl">
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{label}</p>
+                        <p className={`mt-1.5 font-mono-num text-2xl font-bold ${label === 'Waiting 10+ Min' && Number(val) > 0 ? 'text-amber-700 dark:text-amber-400' : ''}`}>
+                          {val}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Live Queue DataTable */}
+                  <DataTable
+                    title={`Appointment Queue (${dashDate})`}
+                    subtitle={`Timezone: ${clinic?.timezone || 'Asia/Kolkata'} · QR bookings & WhatsApp check-in updates sync automatically`}
+                    exportFileName={`appointment-queue-${dashDate}`}
+                    data={dashboard.todayAppointments ?? []}
+                    getRowKey={(a) => a.id}
+                    searchPlaceholder="Search patient name, 10-digit mobile, booking ref, code, doctor, token, reason, or status..."
+                    emptyMessage={t.dashboard.noAppointmentsToday}
+                    branding={clinicBranding}
+                    columns={[
+                      {
+                        key: 'start_time',
+                        header: 'Time / Ref',
+                        exportValue: (a) => `${a.start_time}-${a.end_time} (Token #${a.queue_number || '-'} / ${a.booking_reference || ''})`,
+                        render: (a) => (
+                          <div className="font-mono-num text-xs">
+                            <p className="font-semibold">{a.start_time}–{a.end_time}</p>
+                            <p className="text-slate-500">
+                              Token #{a.queue_number || '—'}
+                              {a.booking_source === 'qr_public_booking' ? ' · QR' : ''}
+                            </p>
+                            {a.booking_reference && (
+                              <p className="text-[11px] text-slate-400">{a.booking_reference}</p>
+                            )}
+                          </div>
+                        ),
+                      },
+                      {
+                        key: 'patient_name',
+                        header: 'Patient & Mobile',
+                        exportValue: (a) => `${a.patient_name} (${a.patient_code}) | ${formatTenDigitPhone(a.patient_phone)}`,
+                        render: (a) => (
+                          <div>
+                            <p className="font-medium">{a.patient_name}</p>
+                            <p className="text-xs font-mono-num text-slate-500">{a.patient_code} · {formatTenDigitPhone(a.patient_phone)}</p>
+                            {a.booked_on_behalf === 1 && a.booked_by_name && (
+                              <p className="text-[11px] text-slate-500">
+                                Booked by {a.booked_by_name}{a.booked_by_relation ? ` (${a.booked_by_relation})` : ''}
+                              </p>
+                            )}
+                          </div>
+                        ),
+                      },
+                      {
+                        key: 'doctor_name',
+                        header: 'Doctor & Reason',
+                        exportValue: (a) => `${a.doctor_name} | ${a.reason || a.visit_type || ''}`,
+                        render: (a) => (
+                          <div className="text-xs">
+                            <p className="font-medium">{a.doctor_name}</p>
+                            <p className="text-slate-500 line-clamp-1">{a.reason || a.visit_type}</p>
+                          </div>
+                        ),
+                      },
+                      {
+                        key: 'status',
+                        header: 'Status & Arrival',
+                        exportValue: (a) =>
+                          [
+                            String(a.status || '').replace('_', ' '),
+                            a.arrival_status === 'patient_reported_arrived' ? 'Patient Reported Arrived' : '',
+                            a.waiting_10_plus_minutes === 1 ? 'Waiting 10+ min' : '',
+                            a.latest_whatsapp_status ? `WA: ${a.latest_whatsapp_status}` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' | '),
+                        render: (a) => (
+                          <div className="text-xs space-y-0.5">
+                            <p
+                              className={`font-medium ${
+                                a.status === 'completed'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : a.status === 'cancelled' || a.status === 'no_show'
+                                    ? 'text-red-600'
+                                    : a.status === 'requested'
+                                      ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                                      : 'text-slate-700 dark:text-slate-200'
+                              }`}
+                            >
+                              {a.status === 'requested' ? 'Pending Approval' : String(a.status || '').replace('_', ' ')}
+                            </p>
+                            {a.arrival_status === 'patient_reported_arrived' && a.status !== 'checked_in' && (
+                              <p className="text-[11px] font-semibold text-sky-700 dark:text-sky-400">
+                                Patient Reported Arrived
+                              </p>
+                            )}
+                            {a.waiting_10_plus_minutes === 1 && (
+                              <p className="text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                                Waiting 10+ min!
+                              </p>
+                            )}
+                            {a.latest_whatsapp_status && (
+                              <p className="text-[11px] font-mono-num text-slate-500">
+                                WA: {a.latest_whatsapp_status}
+                              </p>
+                            )}
+                          </div>
+                        ),
+                      },
+                      {
+                        key: 'actions',
+                        header: 'Workflow Actions',
+                        isAction: true,
+                        align: 'right',
+                        render: (a) => (
+                          <div className="text-xs space-x-2 whitespace-nowrap">
+                            {a.status === 'requested' && (
+                              <button type="button" onClick={() => handleStatusChange(a.id, 'confirmed')} className="text-emerald-700 dark:text-emerald-400 font-semibold hover:underline">
+                                Approve
+                              </button>
+                            )}
+                            {a.status === 'confirmed' && (
+                              <button type="button" onClick={() => handleStatusChange(a.id, 'checked_in')} className="clinic-brand-text font-medium hover:underline">
+                                {a.arrival_status === 'patient_reported_arrived' ? 'Verify Arrival' : t.appointments.checkIn}
+                              </button>
+                            )}
+                            {(a.status === 'checked_in' || a.status === 'confirmed') && permissions.includes('consultations.manage') && (
+                              <button type="button" onClick={() => handleStatusChange(a.id, 'in_consultation')} className="font-medium hover:underline">
+                                {t.appointments.startConsult}
+                              </button>
+                            )}
+                            {a.status === 'in_consultation' && (
+                              <button type="button" onClick={() => handleStatusChange(a.id, 'completed')} className="text-emerald-700 dark:text-emerald-400 font-medium hover:underline">
+                                {t.appointments.complete}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setTimelineApptId(a.id)}
+                              className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:underline"
+                            >
+                              <MessageSquare className="w-3 h-3" />
+                              WhatsApp
+                            </button>
+                            {!['completed', 'cancelled', 'no_show'].includes(a.status) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCancelTarget(a);
+                                  setCancelNote('');
+                                }}
+                                className="text-red-600 hover:underline"
+                              >
+                                {t.appointments.cancel}
+                              </button>
+                            )}
+                          </div>
+                        ),
+                      },
+                    ]}
+                  />
+                </>
+              )}
+
+              {/* UNRESTRICTED FROM-DATE TO TO-DATE DOCTOR CHECKED PATIENTS REPORT */}
+              {dashView === 'checked_report' && (
+                <div className="space-y-6">
+                  <div className="no-print clinic-card-surface border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h2 className="text-sm font-display font-bold">
+                          Doctor Checked Patients Report — Anytime Date Range
+                        </h2>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Select any From Date and To Date (or All Time — no 3-month or 6-month limit) to see total patients checked and search, sort, or export every patient record.
+                        </p>
+                      </div>
+                      <div className="inline-flex flex-wrap p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg text-[11px] gap-0.5">
+                        {[
+                          {
+                            label: 'Today',
+                            active: !checkedAllTime && checkedFrom === todayIso && checkedTo === todayIso,
+                            onClick: () => {
+                              setCheckedAllTime(false);
+                              setCheckedFrom(todayIso);
+                              setCheckedTo(todayIso);
+                            },
+                          },
+                          {
+                            label: 'This Month',
+                            active: !checkedAllTime && checkedFrom === firstOfMonthIso && checkedTo === todayIso,
+                            onClick: () => {
+                              setCheckedAllTime(false);
+                              setCheckedFrom(firstOfMonthIso);
+                              setCheckedTo(todayIso);
+                            },
+                          },
+                          {
+                            label: 'Last Month',
+                            active: false,
+                            onClick: () => {
+                              const now = new Date();
+                              const prevStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
+                              const prevEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0)).toISOString().slice(0, 10);
+                              setCheckedAllTime(false);
+                              setCheckedFrom(prevStart);
+                              setCheckedTo(prevEnd);
+                            },
+                          },
+                          {
+                            label: 'This Year',
+                            active: !checkedAllTime && checkedFrom === `${todayIso.slice(0, 4)}-01-01` && checkedTo === todayIso,
+                            onClick: () => {
+                              setCheckedAllTime(false);
+                              setCheckedFrom(`${todayIso.slice(0, 4)}-01-01`);
+                              setCheckedTo(todayIso);
+                            },
+                          },
+                          {
+                            label: 'All Time',
+                            active: checkedAllTime,
+                            onClick: () => {
+                              setCheckedAllTime(true);
+                            },
+                          },
+                        ].map((btn) => (
+                          <button
+                            key={btn.label}
+                            type="button"
+                            onClick={btn.onClick}
+                            className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                              btn.active
+                                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                                : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/60'
+                            }`}
+                          >
+                            {btn.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-500 mb-1">From Date</label>
+                        <input
+                          type="date"
+                          value={checkedFrom}
+                          onChange={(e) => {
+                            setCheckedAllTime(false);
+                            setCheckedFrom(e.target.value);
+                          }}
+                          className="w-full px-3 py-2 text-xs font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-500 mb-1">To Date</label>
+                        <input
+                          type="date"
+                          value={checkedTo}
+                          onChange={(e) => {
+                            setCheckedAllTime(false);
+                            setCheckedTo(e.target.value);
+                          }}
+                          className="w-full px-3 py-2 text-xs font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-500 mb-1">Doctor</label>
+                        <select
+                          value={checkedDoctorId}
+                          onChange={(e) => setCheckedDoctorId(e.target.value)}
+                          className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        >
+                          <option value="">All Clinic Doctors</option>
+                          {(checkedReport?.doctors ?? dashboard?.doctors ?? []).map((d: any) => (
+                            <option key={d.id} value={d.id}>{d.display_name}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-500 mb-1">Visit Status Filter</label>
+                        <select
+                          value={checkedStatus}
+                          onChange={(e) => setCheckedStatus(e.target.value as any)}
+                          className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        >
+                          <option value="consulted">Checked / Consulted Only</option>
+                          <option value="all">All Appointments (Checked + Booked + Cancelled)</option>
+                          <option value="completed">Completed Only</option>
+                          <option value="cancelled">Cancelled Only</option>
+                          <option value="no_show">No-Show Only</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  {loadingCheckedReport && !checkedReport ? (
+                    <div className="p-8 text-center text-xs text-slate-500">Loading patient records...</div>
+                  ) : (
+                    checkedReport && (
+                      <>
+                        <div className="no-print grid grid-cols-2 lg:grid-cols-4 gap-4">
+                          {[
+                            ['Patients Checked', checkedReport.summary?.totalConsulted ?? 0],
+                            ['Unique Patients Seen', checkedReport.summary?.uniquePatientsConsulted ?? 0],
+                            ['Total Scheduled in Period', checkedReport.summary?.totalScheduled ?? 0],
+                            ['Active OPD Days', checkedReport.summary?.activeDays ?? 0],
+                          ].map(([label, val]) => (
+                            <div key={String(label)} className="clinic-card-surface p-5 border border-slate-200 dark:border-slate-800 rounded-xl">
+                              <p className="text-xs text-slate-500 dark:text-slate-400">{label}</p>
+                              <p className="mt-1.5 font-mono-num text-2xl font-bold clinic-brand-text">{val}</p>
+                            </div>
+                          ))}
+                        </div>
+
+                        <DataTable
+                          title={`Checked Patients Record (${checkedAllTime ? 'All Time' : `${checkedFrom || 'Start'} to ${checkedTo || 'Present'}`})`}
+                          subtitle={`Showing ${(checkedReport.detailedConsultations ?? []).length} matching record(s) · Unrestricted history`}
+                          exportFileName={`checked-patients-${checkedAllTime ? 'all-time' : `${checkedFrom}-to-${checkedTo}`}`}
+                          data={checkedReport.detailedConsultations ?? []}
+                          getRowKey={(r) => r.id}
+                          searchPlaceholder="Search by patient name, 10-digit mobile, Patient ID, doctor, date, status, or complaint..."
+                          emptyMessage="No patient records found for the selected date range and filter."
+                          branding={clinicBranding}
+                          columns={[
+                            {
+                              key: 'appointment_date',
+                              header: 'Date & Time',
+                              exportValue: (r) => `${r.appointment_date} ${r.start_time}-${r.end_time}`,
+                              render: (r) => (
+                                <div className="font-mono-num text-xs">
+                                  <p className="font-semibold">{r.appointment_date}</p>
+                                  <p className="text-slate-500">{r.start_time}–{r.end_time}</p>
+                                </div>
+                              ),
+                            },
+                            {
+                              key: 'patient_code',
+                              header: 'Patient ID',
+                              exportValue: (r) => r.patient_code,
+                              render: (r) => <span className="font-mono-num text-xs font-semibold">{r.patient_code}</span>,
+                            },
+                            {
+                              key: 'patient_name',
+                              header: 'Patient Name',
+                              exportValue: (r) => r.patient_name,
+                              render: (r) => <span className="font-medium">{r.patient_name}</span>,
+                            },
+                            {
+                              key: 'patient_phone',
+                              header: 'Mobile Number',
+                              exportValue: (r) => formatTenDigitPhone(r.patient_phone),
+                              render: (r) => (
+                                <span className="font-mono-num text-xs">{formatTenDigitPhone(r.patient_phone) || '—'}</span>
+                              ),
+                            },
+                            {
+                              key: 'doctor_name',
+                              header: 'Doctor',
+                              exportValue: (r) => r.doctor_name,
+                              render: (r) => <span className="text-xs">{r.doctor_name}</span>,
+                            },
+                            {
+                              key: 'status',
+                              header: 'Status',
+                              exportValue: (r) => String(r.status || '').replace('_', ' '),
+                              render: (r) => (
+                                <span
+                                  className={`text-xs font-medium ${
+                                    r.status === 'completed' || r.status === 'in_consultation'
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : r.status === 'cancelled' || r.status === 'no_show'
+                                        ? 'text-red-600 dark:text-red-400'
+                                        : 'text-amber-700 dark:text-amber-400'
+                                  }`}
+                                >
+                                  {String(r.status || '').replace('_', ' ')}
+                                </span>
+                              ),
+                            },
+                            {
+                              key: 'notes',
+                              header: 'Complaint / Visit Notes',
+                              exportValue: (r) =>
+                                [r.chief_complaint || r.reason || r.visit_type, r.cancellation_reason ? `Cancelled: ${r.cancellation_reason}` : '']
+                                  .filter(Boolean)
+                                  .join(' | ') || '—',
+                              render: (r) => (
+                                <div className="text-xs max-w-xs">
+                                  <p className="text-slate-700 dark:text-slate-300 line-clamp-2">
+                                    {r.chief_complaint || r.reason || r.visit_type || '—'}
+                                  </p>
+                                  {r.cancellation_reason && (
+                                    <p className="text-[11px] text-red-600 dark:text-red-400 mt-0.5">
+                                      Cancel Note: {r.cancellation_reason}
+                                    </p>
+                                  )}
+                                </div>
+                              ),
+                            },
+                          ]}
+                        />
+                      </>
+                    )
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* PATIENTS SECTION */}
+          {section === 'patients' && (
+            <div className="space-y-6">
+              <div className="no-print flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h1 className="text-xl font-display font-bold">{t.patients.title}</h1>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Instant multi-column search by Patient Name, Mobile Number, Patient ID, Email, DOB, Allergies, or Language — with View All, CSV &amp; Branded PDF migration export.
+                  </p>
+                </div>
+                {permissions.includes('patients.manage') && (
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPatient(!showNewPatient)}
+                    className="clinic-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-lg whitespace-nowrap"
+                  >
+                    <Plus className="w-4 h-4" />
+                    {t.patients.registerNew}
+                  </button>
+                )}
+              </div>
+
+              {showNewPatient && (
+                <form onSubmit={handleCreatePatient} className="no-print clinic-card-surface border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+                  {duplicateHits.length > 0 && (
+                    <div className="p-3.5 rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-semibold">{t.patients.duplicateWarning}</p>
+                        <p className="mt-1 font-mono-num">
+                          Matches: {duplicateHits.map((m) => `${m.full_name} (${m.patient_code}, ${formatTenDigitPhone(m.phone)})`).join(' · ')}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <input required placeholder={t.patients.fullName} value={patForm.fullName} onBlur={() => handleCheckDuplicate(patForm.phone, patForm.fullName)} onChange={(e) => setPatForm({ ...patForm, fullName: e.target.value })} className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                    <IndianPhoneInput
+                      value={patForm.phone}
+                      onChange={(digits) => setPatForm({ ...patForm, phone: digits })}
+                      onBlur={() => handleCheckDuplicate(patForm.phone, patForm.fullName)}
+                      placeholder="10-digit mobile number"
+                    />
+                    <input type="email" placeholder="Email (optional — for report delivery)" value={patForm.email} onChange={(e) => setPatForm({ ...patForm, email: e.target.value })} className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                    <input type="date" value={patForm.dateOfBirth} onChange={(e) => setPatForm({ ...patForm, dateOfBirth: e.target.value })} className="px-3 py-2 text-sm font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                    <select value={patForm.gender} onChange={(e) => setPatForm({ ...patForm, gender: e.target.value as any })} className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                      <option value="">{t.patients.gender}</option>
+                      <option value="female">Female</option>
+                      <option value="male">Male</option>
+                      <option value="other">Other</option>
+                      <option value="prefer_not_to_say">Prefer not to say</option>
+                    </select>
+                    <select value={patForm.preferredLanguage} onChange={(e) => setPatForm({ ...patForm, preferredLanguage: e.target.value as any })} className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                      <option value="en">English</option>
+                      <option value="gu">ગુજરાતી (Gujarati)</option>
+                    </select>
+                    <input placeholder={t.patients.address} value={patForm.address} onChange={(e) => setPatForm({ ...patForm, address: e.target.value })} className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                    <input placeholder={t.patients.allergies} value={patForm.allergies} onChange={(e) => setPatForm({ ...patForm, allergies: e.target.value })} className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                    <input placeholder={t.patients.conditions} value={patForm.existingConditions} onChange={(e) => setPatForm({ ...patForm, existingConditions: e.target.value })} className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                    <input placeholder={t.patients.currentMedicines} value={patForm.currentMedicines} onChange={(e) => setPatForm({ ...patForm, currentMedicines: e.target.value })} className="md:col-span-3 px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                    <input type="checkbox" checked={patForm.consentWhatsapp} onChange={(e) => setPatForm({ ...patForm, consentWhatsapp: e.target.checked })} />
+                    <span>Patient explicitly opted in to WhatsApp appointment/medicine notifications</span>
+                  </label>
+                  <div className="flex gap-2">
+                    <button type="submit" className="clinic-btn-primary px-5 py-2 text-sm font-semibold rounded-lg">Save Patient</button>
+                    <button type="button" onClick={() => setShowNewPatient(false)} className="px-4 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700">Cancel</button>
+                  </div>
+                </form>
+              )}
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <div className={selectedPatient ? 'lg:col-span-7' : 'lg:col-span-12'}>
+                  <DataTable
+                    title="Patient Registry"
+                    subtitle={`Complete clinic patient directory (${patients.length} registered)`}
+                    exportFileName="clinic-patients-registry"
+                    data={patients}
+                    getRowKey={(p) => p.id}
+                    searchPlaceholder="Search by patient name, cell phone, Patient ID, email, DOB, gender, or language..."
+                    emptyMessage="No patients registered in this clinic yet."
+                    branding={clinicBranding}
+                    columns={[
+                      {
+                        key: 'patient_code',
+                        header: 'Patient ID',
+                        exportValue: (p) => p.patient_code,
+                        render: (p) => <span className="font-mono-num text-xs font-semibold">{p.patient_code}</span>,
+                      },
+                      {
+                        key: 'full_name',
+                        header: 'Patient Name',
+                        exportValue: (p) => p.full_name,
+                        render: (p) => (
+                          <div>
+                            <p className="font-medium">{p.full_name}</p>
+                            {p.email && <p className="text-xs text-slate-500">{p.email}</p>}
+                          </div>
+                        ),
+                      },
+                      {
+                        key: 'phone',
+                        header: 'Mobile Number',
+                        exportValue: (p) => formatTenDigitPhone(p.phone),
+                        render: (p) => <span className="font-mono-num text-xs">{formatTenDigitPhone(p.phone)}</span>,
+                      },
+                      {
+                        key: 'demographics',
+                        header: 'DOB / Gender',
+                        exportValue: (p) => [p.date_of_birth, p.gender].filter(Boolean).join(' / ') || '—',
+                        render: (p) => (
+                          <span className="text-xs font-mono-num text-slate-600 dark:text-slate-300">
+                            {p.date_of_birth || '—'}{p.gender ? ` · ${p.gender}` : ''}
+                          </span>
+                        ),
+                      },
+                      {
+                        key: 'preferred_language',
+                        header: 'Language',
+                        exportValue: (p) => (p.preferred_language === 'gu' ? 'ગુજરાતી' : 'English'),
+                        render: (p) => <span className="text-xs">{p.preferred_language === 'gu' ? 'ગુજરાતી' : 'English'}</span>,
+                      },
+                      {
+                        key: 'actions',
+                        header: 'Details',
+                        isAction: true,
+                        align: 'right',
+                        render: (p) => (
+                          <button
+                            type="button"
+                            onClick={() => openPatientDetail(p.id)}
+                            className="text-xs font-medium clinic-brand-text hover:underline whitespace-nowrap"
+                          >
+                            Open Record
+                          </button>
+                        ),
+                      },
+                    ]}
+                  />
+                </div>
+
+                {selectedPatient && (
+                  <div className="no-print lg:col-span-5 clinic-card-surface border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5 self-start">
+                    <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+                      <div>
+                        <h3 className="font-display font-bold text-base">{selectedPatient.patient.full_name}</h3>
+                        <p className="text-xs font-mono-num text-slate-500">
+                          {selectedPatient.patient.patient_code} · {formatTenDigitPhone(selectedPatient.patient.phone)}
+                        </p>
+                      </div>
+                      <button type="button" onClick={() => setSelectedPatient(null)} className="p-1 text-slate-500">
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    {selectedPatient.canSeeClinical ? (
+                      <div className="text-xs space-y-2">
+                        <p><strong className="text-slate-500">Allergies:</strong> {selectedPatient.patient.allergies || 'None reported'}</p>
+                        <p><strong className="text-slate-500">Conditions:</strong> {selectedPatient.patient.existing_conditions || '—'}</p>
+                        <p><strong className="text-slate-500">Current Medicines:</strong> {selectedPatient.patient.current_medicines || '—'}</p>
+                        <p className="pt-2 font-mono-num text-slate-500">
+                          Appointments: {selectedPatient.appointments.length} · Consultations: {selectedPatient.encounters.length} · Prescriptions: {selectedPatient.prescriptions.length}
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-500">
+                        Clinical history and prescriptions are restricted to authorized clinicians.
+                      </p>
+                    )}
+
+                    <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
+                      <h4 className="text-xs font-semibold mb-2">{t.patients.consents}</h4>
+                      <div className="space-y-2 text-xs">
+                        {(selectedPatient.consents ?? []).map((cn: any) => (
+                          <div key={cn.id} className="flex items-center justify-between">
+                            <span>{cn.consent_type.replace(/_/g, ' ')}</span>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await apiRequest(`/api/patients/${selectedPatient.patient.id}/consents`, {
+                                  method: 'PUT',
+                                  body: { consentType: cn.consent_type, granted: cn.granted !== 1 },
+                                });
+                                openPatientDetail(selectedPatient.patient.id);
+                              }}
+                              className={`font-medium ${cn.granted === 1 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-400'}`}
+                            >
+                              {cn.granted === 1 ? 'Granted (Revoke)' : 'Revoked (Grant)'}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* APPOINTMENTS SECTION */}
+          {section === 'appointments' && (
+            <div className="space-y-6">
+              <div className="no-print flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h1 className="text-xl font-display font-bold">{t.appointments.title}</h1>
+                  <p className="text-xs text-slate-500 mt-0.5">{t.appointments.conflictHint}</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleManualRefresh}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${refreshingLive ? 'animate-spin' : ''}`} />
+                    Refresh
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSection('availability')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <CalendarClock className="w-3.5 h-3.5 clinic-brand-text" />
+                    Manage Doctor Timings &amp; Leave
+                  </button>
+                  <div className="inline-flex p-1 bg-slate-200/70 dark:bg-slate-900 rounded-lg text-xs">
+                    {(['day', 'week', 'month'] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setCalMode(m)}
+                        className={`px-3 py-1 rounded-md font-medium capitalize ${calMode === m ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white' : 'text-slate-600 dark:text-slate-400'}`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                  <input type="date" value={calDate} onChange={(e) => setCalDate(e.target.value)} className="px-3 py-1.5 text-xs font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
+                </div>
+              </div>
+
+              {showBookModal && (
+                <form onSubmit={handleBookAppointment} className="no-print clinic-card-surface border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold">{t.appointments.bookNew}</h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Select a doctor to see their active schedule. Unavailable, holiday, and fully booked dates are disabled automatically.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium mb-1">Patient *</label>
+                      <select
+                        required
+                        value={bookForm.patientId}
+                        onChange={(e) => setBookForm({ ...bookForm, patientId: e.target.value })}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      >
+                        <option value="">Select Patient...</option>
+                        {patients.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.full_name} ({p.patient_code})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium mb-1">Doctor *</label>
+                      <select
+                        required
+                        value={bookForm.doctorId}
+                        onChange={(e) => {
+                          setAvailableSlots([]);
+                          setSlotWindows([]);
+                          setSlotNotice('');
+                          setBookForm({
+                            ...bookForm,
+                            doctorId: e.target.value,
+                            appointmentDate: '',
+                            startTime: '',
+                          });
+                        }}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      >
+                        <option value="">Select Doctor...</option>
+                        {(dashboard?.doctors ?? []).map((d: any) => (
+                          <option key={d.id} value={d.id}>
+                            {d.display_name}{d.qualifications ? ` (${d.qualifications})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium mb-1">Visit Type</label>
+                      <select
+                        value={bookForm.visitType}
+                        onChange={(e) => setBookForm({ ...bookForm, visitType: e.target.value as any })}
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      >
+                        <option value="new_consultation">New Consultation</option>
+                        <option value="follow_up">Follow-Up</option>
+                        <option value="panchakarma">Procedure / Therapy</option>
+                        <option value="teleconsult">Teleconsult</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Availability-Driven Calendar + Live Doctor Slots */}
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                    <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 bg-slate-50/50 dark:bg-slate-950/40 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <button
+                          type="button"
+                          onClick={() => setBookCalMonth((m) => shiftBookingMonth(m, -1))}
+                          className="p-1 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800"
+                          aria-label="Previous month"
+                        >
+                          <ChevronLeft className="w-4 h-4" />
+                        </button>
+                        <span className="text-xs font-display font-bold">
+                          {formatBookingMonthLabel(bookCalMonth)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setBookCalMonth((m) => shiftBookingMonth(m, 1))}
+                          className="p-1 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800"
+                          aria-label="Next month"
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-semibold text-slate-500">
+                        {BOOK_CAL_HEADERS.map((h) => (
+                          <div key={h}>{h}</div>
+                        ))}
+                      </div>
+
+                      {!bookForm.doctorId ? (
+                        <p className="text-center text-xs text-slate-400 py-8">
+                          Select a doctor above to view their available days.
+                        </p>
+                      ) : loadingBookCal ? (
+                        <p className="text-center text-xs text-slate-400 py-8">
+                          Loading doctor availability calendar...
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-7 gap-1">
+                          {Array.from({ length: bookCalDays[0]?.dayOfWeek ?? 0 }).map((_, idx) => (
+                            <div key={`empty-${idx}`} className="h-11" />
+                          ))}
+                          {bookCalDays.map((day) => {
+                            const isPast = day.date < todayIso;
+                            const isBookable = !isPast && day.status === 'available';
+                            const isSelected = bookForm.appointmentDate === day.date;
+                            const dayNum = Number(day.date.slice(8, 10));
+
+                            const tone = isSelected
+                              ? 'clinic-btn-primary border-transparent ring-2 ring-offset-1 ring-slate-900 dark:ring-white'
+                              : isBookable
+                                ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer'
+                                : day.status === 'closed' && !isPast
+                                  ? 'border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 text-red-500 cursor-not-allowed'
+                                  : day.status === 'full' && !isPast
+                                    ? 'border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-amber-600 cursor-not-allowed'
+                                    : 'border-transparent bg-transparent text-slate-300 dark:text-slate-700 cursor-not-allowed';
+
+                            return (
+                              <button
+                                key={day.date}
+                                type="button"
+                                disabled={!isBookable}
+                                onClick={() =>
+                                  setBookForm((prev) => ({
+                                    ...prev,
+                                    appointmentDate: day.date,
+                                    startTime: '',
+                                  }))
+                                }
+                                title={
+                                  isPast
+                                    ? 'Past date'
+                                    : day.status === 'closed'
+                                      ? `Doctor unavailable: ${day.note || 'Off / Leave'}`
+                                      : isBookable
+                                        ? `${day.availableCount} slot(s) open · ${day.windows.map((w) => `${w.startTime}-${w.endTime}`).join(', ')}`
+                                        : day.status === 'full'
+                                          ? 'All slots booked'
+                                          : 'Doctor not scheduled on this day'
+                                }
+                                className={`h-11 rounded-lg border flex flex-col items-center justify-center leading-tight transition-colors ${tone}`}
+                              >
+                                <span className="text-xs font-mono-num font-bold">{dayNum}</span>
+                                {!isPast && day.status === 'available' && (
+                                  <span className="text-[9px] font-mono-num opacity-90">{day.availableCount}</span>
+                                )}
+                                {!isPast && day.status === 'closed' && (
+                                  <span className="text-[8px] font-semibold">Off</span>
+                                )}
+                                {!isPast && day.status === 'full' && (
+                                  <span className="text-[8px] font-semibold">Full</span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-3 pt-1 text-[10px] text-slate-500">
+                        <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-xs bg-emerald-500" /> Available</span>
+                        <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-xs bg-red-400" /> Off / Leave</span>
+                        <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-xs bg-amber-400" /> Full</span>
+                        <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-xs bg-slate-300 dark:bg-slate-700" /> Unavailable</span>
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between space-y-3">
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-semibold flex items-center gap-1.5 text-slate-700 dark:text-slate-200">
+                            <Clock className="w-3.5 h-3.5 clinic-brand-text" />
+                            {bookForm.appointmentDate
+                              ? `${t.appointments.availableSlots} (${bookForm.appointmentDate})`
+                              : t.appointments.availableSlots}
+                          </p>
+                          {slotWindows.length > 0 && (
+                            <span className="text-[11px] font-mono-num text-slate-500">
+                              OPD: {slotWindows.map((w) => `${w.startTime}–${w.endTime}`).join(' & ')}
+                            </span>
+                          )}
+                        </div>
+
+                        {!bookForm.doctorId ? (
+                          <p className="text-xs text-slate-500 py-4">
+                            Choose a doctor first to load available timings.
+                          </p>
+                        ) : !bookForm.appointmentDate ? (
+                          <div className="p-3 rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-200">
+                            No open dates available for this doctor in {formatBookingMonthLabel(bookCalMonth)}. Switch months on the calendar or update the doctor&apos;s schedule under <strong>Doctor Availability</strong>.
+                          </div>
+                        ) : loadingBookSlots ? (
+                          <p className="text-xs text-slate-400 py-4">Loading available slots...</p>
+                        ) : slotNotice ? (
+                          <p className="text-xs text-amber-600">{slotNotice}</p>
+                        ) : availableSlots.length === 0 ? (
+                          <p className="text-xs text-slate-500 py-4">
+                            Doctor is not available on this date.
+                          </p>
+                        ) : (
+                          <div className="flex flex-wrap gap-2">
+                            {availableSlots.map((sl) => (
+                              <button
+                                key={sl.startTime}
+                                type="button"
+                                disabled={!sl.available}
+                                onClick={() => setBookForm({ ...bookForm, startTime: sl.startTime })}
+                                className={`px-3 py-1.5 text-xs font-mono-num rounded-lg border transition-colors ${
+                                  bookForm.startTime === sl.startTime
+                                    ? 'clinic-btn-primary border-transparent'
+                                    : sl.available
+                                      ? 'border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                      : 'opacity-35 line-through cursor-not-allowed border-slate-200 dark:border-slate-800'
+                                }`}
+                              >
+                                {sl.startTime}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+                        <input
+                          placeholder={t.appointments.reason}
+                          value={bookForm.reason}
+                          onChange={(e) => setBookForm({ ...bookForm, reason: e.target.value })}
+                          className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        />
+                        <div className="flex gap-2">
+                          <button
+                            type="submit"
+                            disabled={!bookForm.patientId || !bookForm.doctorId || !bookForm.appointmentDate || !bookForm.startTime}
+                            className="clinic-btn-primary px-5 py-2 text-sm font-semibold rounded-lg disabled:opacity-40"
+                          >
+                            Confirm Booking
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowBookModal(false)}
+                            className="px-4 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </form>
+              )}
+
+              <DataTable
+                title={`Appointments Schedule (${calMode.toUpperCase()} — ${calDate})`}
+                subtitle="Includes clinic desk, patient portal, and QR public bookings with WhatsApp status"
+                exportFileName={`appointments-${calMode}-${calDate}`}
+                data={appointments}
+                getRowKey={(a) => a.id}
+                searchPlaceholder="Search date, time, booking ref, patient, mobile, doctor, source, or status..."
+                emptyMessage="No appointments scheduled in this window."
+                branding={clinicBranding}
+                columns={[
+                  {
+                    key: 'appointment_date',
+                    header: 'Date / Time / Ref',
+                    exportValue: (a) => `${a.appointment_date} ${a.start_time}-${a.end_time} (${a.booking_reference || ''})`,
+                    render: (a) => (
+                      <div className="font-mono-num text-xs">
+                        <p>{a.appointment_date} · {a.start_time}–{a.end_time}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {a.booking_reference || '—'}
+                          {a.booking_source === 'qr_public_booking' ? ' · QR Booking' : ''}
+                        </p>
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'patient_name',
+                    header: 'Patient & Mobile',
+                    exportValue: (a) => `${a.patient_name}${a.patient_phone ? ` (${formatTenDigitPhone(a.patient_phone)})` : ''}`,
+                    render: (a) => (
+                      <div>
+                        <p className="font-medium">{a.patient_name}</p>
+                        {a.patient_phone && <p className="text-xs font-mono-num text-slate-500">{formatTenDigitPhone(a.patient_phone)}</p>}
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'doctor_name',
+                    header: 'Doctor',
+                    exportValue: (a) => a.doctor_name,
+                    render: (a) => <span className="text-xs text-slate-600 dark:text-slate-300">{a.doctor_name}</span>,
+                  },
+                  {
+                    key: 'status',
+                    header: 'Status & WhatsApp',
+                    exportValue: (a) =>
+                      [
+                        String(a.status || '').replace('_', ' '),
+                        a.arrival_status === 'patient_reported_arrived' ? 'Patient Reported Arrived' : '',
+                        a.waiting_10_plus_minutes === 1 ? 'Waiting 10+ min' : '',
+                        a.latest_whatsapp_status ? `WA: ${a.latest_whatsapp_status}` : '',
+                        a.cancellation_reason ? `Cancelled: ${a.cancellation_reason}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' | '),
+                    render: (a) => (
+                      <div className="text-xs space-y-0.5">
+                        <span className={`font-medium ${a.status === 'cancelled' || a.status === 'no_show' ? 'text-red-600' : a.status === 'requested' ? 'text-amber-700 dark:text-amber-400 font-semibold' : ''}`}>
+                          {a.status === 'requested' ? 'Pending Approval' : String(a.status || '').replace('_', ' ')}
+                        </span>
+                        {a.arrival_status === 'patient_reported_arrived' && a.status !== 'checked_in' && (
+                          <p className="text-[11px] font-semibold text-sky-700 dark:text-sky-400">
+                            Patient Reported Arrived
+                          </p>
+                        )}
+                        {a.waiting_10_plus_minutes === 1 && (
+                          <p className="text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                            Waiting 10+ min!
+                          </p>
+                        )}
+                        {a.latest_whatsapp_status && (
+                          <p className="text-[11px] font-mono-num text-slate-500">
+                            WA: {a.latest_whatsapp_status}
+                          </p>
+                        )}
+                        {a.cancellation_reason && (
+                          <p className="text-[11px] text-red-600 dark:text-red-400 max-w-[220px] truncate" title={a.cancellation_reason}>
+                            {a.cancellation_reason}
+                          </p>
+                        )}
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'actions',
+                    header: 'Actions',
+                    isAction: true,
+                    align: 'right',
+                    render: (a) => (
+                      <div className="text-xs space-x-2 whitespace-nowrap">
+                        {a.status === 'requested' && (
+                          <button type="button" onClick={() => handleStatusChange(a.id, 'confirmed')} className="text-emerald-700 dark:text-emerald-400 font-semibold hover:underline">
+                            Approve
+                          </button>
+                        )}
+                        {a.status === 'confirmed' && (
+                          <button type="button" onClick={() => handleStatusChange(a.id, 'checked_in')} className="clinic-brand-text hover:underline">
+                            {a.arrival_status === 'patient_reported_arrived' ? 'Verify Arrival' : 'Check In'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setTimelineApptId(a.id)}
+                          className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:underline"
+                        >
+                          <MessageSquare className="w-3 h-3" />
+                          WhatsApp
+                        </button>
+                        {!['completed', 'cancelled', 'no_show'].includes(a.status) && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCancelTarget(a);
+                                setCancelNote('');
+                              }}
+                              className="text-red-600 hover:underline"
+                            >
+                              Cancel
+                            </button>
+                            <button type="button" onClick={() => handleStatusChange(a.id, 'no_show')} className="text-amber-700 hover:underline">
+                              No-Show
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    ),
+                  },
+                ]}
+              />
+            </div>
+          )}
+
+          {/* DOCTOR AVAILABILITY CALENDAR & EMERGENCY LEAVE SECTION */}
+          {section === 'availability' && (
+            <DoctorAvailabilityPanel
+              session={session}
+              branding={clinicBranding}
+              onFeedback={showToast}
+            />
+          )}
+
+          {/* CLINICAL PANELS */}
+          {(section === 'consultations' || section === 'prescriptions' || section === 'notifications') && (
+            <ClinicClinicalPanels
+              section={section}
+              lang={lang}
+              permissions={permissions}
+              patients={patients}
+              branding={clinicBranding}
+              onFeedback={showToast}
+            />
+          )}
+
+          {/* ADMIN PANELS */}
+          {(section === 'staff' || section === 'reports' || section === 'settings' || section === 'billing' || section === 'audit') && (
+            <ClinicAdminPanels
+              section={section}
+              clinicName={clinic?.name}
+              clinic={clinic}
+              resolvedTheme={resolvedTheme}
+              branding={clinicBranding}
+              lang={lang}
+              permissions={permissions}
+              onFeedback={showToast}
+              onRefreshSession={onRefreshSession}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Inline Appointment Cancellation Note Modal (no window.prompt) */}
+      {cancelTarget && (
+        <div className="no-print fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmCancelWithNote}
+            className="w-full max-w-md clinic-card-surface border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-display font-bold text-red-700 dark:text-red-400">
+                  Cancel Appointment
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {cancelTarget.patient_name} · {cancelTarget.appointment_date} {cancelTarget.start_time}
+                </p>
+              </div>
+              <button type="button" onClick={() => setCancelTarget(null)} className="p-1 text-slate-400 hover:text-slate-700">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                Cancellation Note <span className="text-slate-400 font-normal">(Recorded on appointment &amp; visible to patient)</span>
+              </label>
+              <textarea
+                rows={3}
+                required
+                minLength={3}
+                maxLength={220}
+                value={cancelNote}
+                onChange={(e) => setCancelNote(e.target.value)}
+                placeholder="e.g. Doctor called for emergency; patient requested reschedule..."
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCancelTarget(null)}
+                className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700"
+              >
+                Keep Appointment
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-700 text-white"
+              >
+                Confirm Cancellation
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {/* WhatsApp Communication Timeline & Check-In Drawer */}
+      {timelineApptId && (
+        <AppointmentWhatsAppDrawer
+          appointmentId={timelineApptId}
+          clinicName={clinic?.name || t.brand}
+          canManage={permissions.includes('appointments.manage')}
+          onClose={() => setTimelineApptId(null)}
+          onStatusUpdated={() => {
+            loadDashboard();
+            if (section === 'appointments') loadAppointments();
+          }}
+          onFeedback={showToast}
+        />
+      )}
+    </div>
+  );
+};

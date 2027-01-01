@@ -1,0 +1,176 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: "Plus Jakarta Sans", "Noto Sans Gujarati", system-ui, -apple-system, sans-serif;
+    --font-body: "DM Sans", "Noto Sans Gujarati", system-ui, -apple-system, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --clinic-primary: #0b2c66;
+    --clinic-primary-fg: #ffffff;
+    --clinic-primary-soft: rgba(11, 44, 102, 0.12);
+    --clinic-secondary: #0c8ce9;
+    --clinic-accent: #ed1c24;
+    --clinic-surface: #f8fafc;
+    --clinic-card: #ffffff;
+    --clinic-sidebar: #ffffff;
+    --clinic-text: #0f172a;
+  }
+
+  html.dark {
+    /* Pure black dark palette (zero bluish slate tint) */
+    --color-slate-950: #000000;
+    --color-slate-900: #0a0a0a;
+    --color-slate-800: #171717;
+    --color-slate-700: #262626;
+    --color-slate-600: #404040;
+    --color-slate-500: #737373;
+    --color-slate-400: #a3a3a3;
+    --color-slate-300: #d4d4d4;
+    --color-slate-200: #e5e5e5;
+    --color-slate-100: #f5f5f5;
+    --color-slate-50: #fafafa;
+
+    --clinic-primary: #38bdf8;
+    --clinic-primary-fg: #000000;
+    --clinic-primary-soft: rgba(56, 189, 248, 0.16);
+    --clinic-secondary: #41c8f5;
+    --clinic-accent: #f87171;
+    --clinic-surface: #000000;
+    --clinic-card: #0a0a0a;
+    --clinic-sidebar: #050505;
+    --clinic-text: #f5f5f5;
+    color-scheme: dark;
+  }
+
+  html.dark,
+  html.dark body {
+    background-color: #000000;
+    color: #f5f5f5;
+  }
+
+  body {
+    font-family: var(--font-body);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* White-Label Clinic Theme Utilities */
+.clinic-btn-primary {
+  background-color: var(--clinic-primary);
+  color: var(--clinic-primary-fg);
+  transition: filter 150ms ease, opacity 150ms ease;
+}
+
+.clinic-btn-primary:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+
+.clinic-nav-active {
+  background-color: var(--clinic-primary-soft);
+  color: var(--clinic-primary);
+  font-weight: 600;
+}
+
+.clinic-brand-text {
+  color: var(--clinic-primary);
+}
+
+.clinic-secondary-text {
+  color: var(--clinic-secondary);
+}
+
+.clinic-workspace-surface {
+  background-color: var(--clinic-surface);
+  color: var(--clinic-text);
+}
+
+.clinic-sidebar-surface {
+  background-color: var(--clinic-sidebar);
+}
+
+.clinic-card-surface {
+  background-color: var(--clinic-card);
+}
+
+/* Focus visibility for WCAG 2.2 AA keyboard navigation */
+:focus-visible {
+  outline: 2px solid var(--clinic-primary);
+  outline-offset: 2px;
+}
+
+/* Reduced motion support */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* A4 Print Stylesheet for Bilingual Prescriptions, Reports & DataTables */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-sheet {
+    display: block !important;
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  body.printing-datatable * {
+    visibility: hidden !important;
+  }
+
+  body.printing-datatable .datatable-print-target,
+  body.printing-datatable .datatable-print-target * {
+    visibility: visible !important;
+  }
+
+  body.printing-datatable .datatable-print-target {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: none !important;
+    overflow: visible !important;
+    z-index: 9999 !important;
+  }
+}

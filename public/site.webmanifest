@@ -1,0 +1,31 @@
+{
+  "name": "UpcharDesk — Clinic Management Simplified",
+  "short_name": "UpcharDesk",
+  "description": "Multi-tenant Ayurvedic clinic management SaaS platform for BAMS doctors with English and Gujarati support.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0B2C66",
+  "icons": [
+    {
+      "src": "/brand/favicon-16x16.png",
+      "sizes": "16x16",
+      "type": "image/png"
+    },
+    {
+      "src": "/brand/favicon-32x32.png",
+      "sizes": "32x32",
+      "type": "image/png"
+    },
+    {
+      "src": "/brand/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/brand/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

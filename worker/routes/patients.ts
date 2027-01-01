@@ -1,0 +1,565 @@
+import { Hono } from 'hono';
+import { z } from 'zod';
+import type { WorkerEnv } from '../types.ts';
+import type { AppVariables } from '../middleware/auth.ts';
+import { requireClinicPermission } from '../middleware/auth.ts';
+import { PERMISSIONS } from '../lib/rbac.ts';
+import { generateId } from '../lib/crypto.ts';
+import { writeAuditLog } from '../lib/audit.ts';
+import { formatIndianPhoneDisplay, normalizeIndianPhone } from '../lib/phone.ts';
+
+const patientRoutes = new Hono<{ Bindings: WorkerEnv; Variables: AppVariables }>();
+
+// List & search patients (tenant-scoped, paginated, role-filtered clinical fields)
+patientRoutes.get('/api/patients', async (c) => {
+  const ctx = await requireClinicPermission(c, PERMISSIONS.PATIENTS_VIEW);
+  if (ctx instanceof Response) return ctx;
+  const { auth, clinicId } = ctx;
+
+  const q = (c.req.query('q') ?? '').trim();
+  const limit = Math.min(500, Math.max(1, Number(c.req.query('limit') ?? 200)));
+  const offset = Math.max(0, Number(c.req.query('offset') ?? 0));
+  const canSeeClinical = auth.permissions.has(PERMISSIONS.PATIENTS_CLINICAL_VIEW);
+
+  const selectCols = canSeeClinical
+    ? `p.*, d.display_name AS assigned_doctor_name`
+    : `p.id, p.clinic_id, p.patient_code, p.full_name, p.date_of_birth, p.gender, p.phone, p.email,
+       p.address, p.preferred_language, p.emergency_contact_name, p.emergency_contact_phone,
+       p.assigned_doctor_id, p.status, p.registered_at, d.display_name AS assigned_doctor_name`;
+
+  let rows;
+  let totalRow;
+
+  if (q) {
+    const like = `%${q}%`;
+    rows = await c.env.DB.prepare(
+      `SELECT ${selectCols}
+       FROM patients p
+       LEFT JOIN doctor_profiles d ON d.id = p.assigned_doctor_id AND d.clinic_id = p.clinic_id
+       WHERE p.clinic_id = ? AND p.status = 'active'
+         AND (p.full_name LIKE ? OR p.phone LIKE ? OR p.patient_code LIKE ?)
+       ORDER BY p.registered_at DESC
+       LIMIT ? OFFSET ?`
+    )
+      .bind(clinicId, like, like, like, limit, offset)
+      .all();
+
+    totalRow = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM patients
+       WHERE clinic_id = ? AND status = 'active'
+         AND (full_name LIKE ? OR phone LIKE ? OR patient_code LIKE ?)`
+    )
+      .bind(clinicId, like, like, like)
+      .first<{ cnt: number }>();
+  } else {
+    rows = await c.env.DB.prepare(
+      `SELECT ${selectCols}
+       FROM patients p
+       LEFT JOIN doctor_profiles d ON d.id = p.assigned_doctor_id AND d.clinic_id = p.clinic_id
+       WHERE p.clinic_id = ? AND p.status = 'active'
+       ORDER BY p.registered_at DESC
+       LIMIT ? OFFSET ?`
+    )
+      .bind(clinicId, limit, offset)
+      .all();
+
+    totalRow = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM patients WHERE clinic_id = ? AND status = 'active'`
+    )
+      .bind(clinicId)
+      .first<{ cnt: number }>();
+  }
+
+  return c.json({
+    patients: rows.results,
+    total: totalRow?.cnt ?? 0,
+    limit,
+    offset,
+  });
+});
+
+// Duplicate patient warning check (never auto-merges)
+patientRoutes.post('/api/patients/check-duplicate', async (c) => {
+  const ctx = await requireClinicPermission(c, PERMISSIONS.PATIENTS_VIEW);
+  if (ctx instanceof Response) return ctx;
+  const { clinicId } = ctx;
+
+  const body = (await c.req.json().catch(() => null)) as Record<string, any> | null;
+  const phone = String(body?.phone ?? '').trim();
+  const fullName = String(body?.fullName ?? '').trim();
+
+  if (!phone && !fullName) {
+    return c.json({ potentialDuplicates: [] });
+  }
+
+  const phoneNorm = normalizeIndianPhone(phone) ?? '';
+  const matches = await c.env.DB.prepare(
+    `SELECT id, patient_code, full_name, phone, date_of_birth
+     FROM patients
+     WHERE clinic_id = ? AND status = 'active'
+       AND ((? != '' AND (phone = ? OR (? != '' AND phone_normalized = ?))) OR (? != '' AND LOWER(full_name) = LOWER(?)))
+     LIMIT 5`
+  )
+    .bind(clinicId, phone, phone, phoneNorm, phoneNorm, fullName, fullName)
+    .all();
+
+  return c.json({ potentialDuplicates: matches.results });
+});
+
+const patientCreateSchema = z.object({
+  fullName: z.string().min(2).max(140),
+  dateOfBirth: z.string().max(20).optional().default(''),
+  gender: z.enum(['female', 'male', 'other', 'prefer_not_to_say', '']).optional().default(''),
+  phone: z.string().min(8).max(24),
+  email: z.string().email().or(z.literal('')).optional().default(''),
+  address: z.string().max(300).optional().default(''),
+  preferredLanguage: z.enum(['en', 'gu']).optional().default('en'),
+  emergencyContactName: z.string().max(120).optional().default(''),
+  emergencyContactPhone: z.string().max(24).optional().default(''),
+  allergies: z.string().max(500).optional().default(''),
+  existingConditions: z.string().max(500).optional().default(''),
+  medicalSurgicalHistory: z.string().max(1000).optional().default(''),
+  currentMedicines: z.string().max(500).optional().default(''),
+  familyHistory: z.string().max(500).optional().default(''),
+  assignedDoctorId: z.string().nullable().optional(),
+  consentClinicalRecords: z.boolean().default(true),
+  consentWhatsapp: z.boolean().default(false),
+});
+
+patientRoutes.post('/api/patients', async (c) => {
+  const ctx = await requireClinicPermission(c, PERMISSIONS.PATIENTS_MANAGE);
+  if (ctx instanceof Response) return ctx;
+  const { auth, clinicId } = ctx;
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = patientCreateSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid patient details.', details: parsed.error.flatten() }, 400);
+  }
+  const d = parsed.data;
+
+  // Validate assignedDoctorId belongs strictly to this clinic
+  let assignedDoctorId: string | null = d.assignedDoctorId ?? null;
+  if (assignedDoctorId) {
+    const doc = await c.env.DB.prepare(
+      `SELECT id FROM doctor_profiles WHERE id = ? AND clinic_id = ?`
+    )
+      .bind(assignedDoctorId, clinicId)
+      .first();
+    if (!doc) {
+      return c.json({ error: 'Assigned doctor does not belong to this clinic.' }, 400);
+    }
+  }
+
+  const countRow = await c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM patients WHERE clinic_id = ?`)
+    .bind(clinicId)
+    .first<{ cnt: number }>();
+  const seq = String((countRow?.cnt ?? 0) + 1).padStart(4, '0');
+  const patientCode = `PT-${new Date().getUTCFullYear()}-${seq}`;
+  const patientId = generateId('pat');
+
+  const phoneNorm = normalizeIndianPhone(d.phone) ?? '';
+  const formattedPhone = phoneNorm ? formatIndianPhoneDisplay(phoneNorm) : d.phone;
+
+  await c.env.DB.prepare(
+    `INSERT INTO patients
+     (id, clinic_id, patient_code, full_name, date_of_birth, gender, phone, phone_normalized, email, address,
+      preferred_language, emergency_contact_name, emergency_contact_phone,
+      allergies, existing_conditions, medical_surgical_history, current_medicines, family_history, assigned_doctor_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      patientId,
+      clinicId,
+      patientCode,
+      d.fullName,
+      d.dateOfBirth,
+      d.gender,
+      formattedPhone,
+      phoneNorm,
+      d.email,
+      d.address,
+      d.preferredLanguage,
+      d.emergencyContactName,
+      d.emergencyContactPhone,
+      d.allergies,
+      d.existingConditions,
+      d.medicalSurgicalHistory,
+      d.currentMedicines,
+      d.familyHistory,
+      assignedDoctorId
+    )
+    .run();
+
+  const consents: Array<[string, number]> = [
+    ['clinical_records', d.consentClinicalRecords ? 1 : 0],
+    ['appointment_reminders', 1],
+    ['medicine_reminders', 1],
+    ['whatsapp_notifications', d.consentWhatsapp ? 1 : 0],
+  ];
+  for (const [ctype, granted] of consents) {
+    await c.env.DB.prepare(
+      `INSERT INTO patient_consents (id, clinic_id, patient_id, consent_type, granted, granted_at, source)
+       VALUES (?, ?, ?, ?, ?, CASE WHEN ? = 1 THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END, 'clinic_desk')`
+    )
+      .bind(generateId('con'), clinicId, patientId, ctype, granted, granted)
+      .run();
+  }
+
+  await writeAuditLog(c.env.DB, {
+    clinicId,
+    actorUserId: auth.user.id,
+    actorRole: auth.roleCode,
+    action: 'patient_created',
+    entityType: 'patient',
+    entityId: patientId,
+    metadata: { patientCode },
+  });
+
+  return c.json({ id: patientId, patientCode }, 201);
+});
+
+// Single patient record with history (strictly tenant-isolated & role-scoped)
+patientRoutes.get('/api/patients/:id', async (c) => {
+  const ctx = await requireClinicPermission(c, PERMISSIONS.PATIENTS_VIEW, { clinicalData: true });
+  if (ctx instanceof Response) return ctx;
+  const { auth, clinicId } = ctx;
+  const patientId = c.req.param('id');
+
+  const canSeeClinical = auth.permissions.has(PERMISSIONS.PATIENTS_CLINICAL_VIEW);
+
+  const patient = await c.env.DB.prepare(
+    `SELECT * FROM patients WHERE id = ? AND clinic_id = ?`
+  )
+    .bind(patientId, clinicId)
+    .first<Record<string, unknown>>();
+
+  if (!patient) {
+    await writeAuditLog(c.env.DB, {
+      clinicId,
+      actorUserId: auth.user.id,
+      actorRole: auth.roleCode,
+      action: 'patient_read_denied_or_missing',
+      entityType: 'patient',
+      entityId: patientId,
+      outcome: 'denied',
+    });
+    return c.json({ error: 'Patient not found in your clinic.' }, 404);
+  }
+
+  // Strip restricted clinical columns if caller lacks PATIENTS_CLINICAL_VIEW (e.g., receptionist)
+  const safePatient = canSeeClinical
+    ? patient
+    : {
+        id: patient.id,
+        clinic_id: patient.clinic_id,
+        patient_code: patient.patient_code,
+        full_name: patient.full_name,
+        date_of_birth: patient.date_of_birth,
+        gender: patient.gender,
+        phone: patient.phone,
+        email: patient.email,
+        address: patient.address,
+        preferred_language: patient.preferred_language,
+        emergency_contact_name: patient.emergency_contact_name,
+        emergency_contact_phone: patient.emergency_contact_phone,
+        assigned_doctor_id: patient.assigned_doctor_id,
+        registered_at: patient.registered_at,
+      };
+
+  const [consents, appointments, documents] = await Promise.all([
+    c.env.DB.prepare(`SELECT * FROM patient_consents WHERE clinic_id = ? AND patient_id = ?`)
+      .bind(clinicId, patientId)
+      .all(),
+    c.env.DB.prepare(
+      `SELECT a.*, d.display_name AS doctor_name
+       FROM appointments a
+       JOIN doctor_profiles d ON d.id = a.doctor_id AND d.clinic_id = a.clinic_id
+       WHERE a.clinic_id = ? AND a.patient_id = ?
+       ORDER BY a.appointment_date DESC, a.start_time DESC LIMIT 50`
+    )
+      .bind(clinicId, patientId)
+      .all(),
+    canSeeClinical
+      ? c.env.DB.prepare(
+          `SELECT * FROM clinic_documents WHERE clinic_id = ? AND patient_id = ? ORDER BY created_at DESC`
+        )
+          .bind(clinicId, patientId)
+          .all()
+      : c.env.DB.prepare(
+          `SELECT * FROM clinic_documents WHERE clinic_id = ? AND patient_id = ? AND document_type = 'consent_form' ORDER BY created_at DESC`
+        )
+          .bind(clinicId, patientId)
+          .all(),
+  ]);
+
+  let encounters: unknown[] = [];
+  let prescriptions: unknown[] = [];
+  let schedules: unknown[] = [];
+
+  if (canSeeClinical) {
+    const [encRes, rxRes, schRes] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT e.*, d.display_name AS doctor_name
+         FROM encounters e
+         JOIN doctor_profiles d ON d.id = e.doctor_id AND d.clinic_id = e.clinic_id
+         WHERE e.clinic_id = ? AND e.patient_id = ?
+         ORDER BY e.encounter_date DESC, e.created_at DESC`
+      )
+        .bind(clinicId, patientId)
+        .all(),
+      c.env.DB.prepare(
+        `SELECT rx.*, d.display_name AS doctor_name, d.qualifications, d.registration_number
+         FROM prescriptions rx
+         JOIN doctor_profiles d ON d.id = rx.doctor_id AND d.clinic_id = rx.clinic_id
+         WHERE rx.clinic_id = ? AND rx.patient_id = ?
+         ORDER BY rx.created_at DESC`
+      )
+        .bind(clinicId, patientId)
+        .all(),
+      c.env.DB.prepare(
+        `SELECT * FROM medicine_schedules WHERE clinic_id = ? AND patient_id = ? ORDER BY created_at DESC`
+      )
+        .bind(clinicId, patientId)
+        .all(),
+    ]);
+    encounters = encRes.results;
+    prescriptions = rxRes.results;
+    schedules = schRes.results;
+  }
+
+  return c.json({
+    patient: safePatient,
+    canSeeClinical,
+    consents: consents.results,
+    appointments: appointments.results,
+    encounters,
+    prescriptions,
+    schedules,
+    documents: documents.results,
+  });
+});
+
+// Update patient demographics (and clinical fields if authorized)
+patientRoutes.patch('/api/patients/:id', async (c) => {
+  const ctx = await requireClinicPermission(c, PERMISSIONS.PATIENTS_MANAGE);
+  if (ctx instanceof Response) return ctx;
+  const { auth, clinicId } = ctx;
+  const patientId = c.req.param('id');
+
+  const existing = await c.env.DB.prepare(`SELECT id FROM patients WHERE id = ? AND clinic_id = ?`)
+    .bind(patientId, clinicId)
+    .first();
+  if (!existing) {
+    return c.json({ error: 'Patient not found in your clinic.' }, 404);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = patientCreateSchema.partial().safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid patient update fields.', details: parsed.error.flatten() }, 400);
+  }
+  const d = parsed.data;
+  const canEditClinical = auth.permissions.has(PERMISSIONS.PATIENTS_CLINICAL_VIEW);
+
+  const updatedPhoneNorm = d.phone !== undefined ? (normalizeIndianPhone(d.phone) ?? '') : null;
+  const updatedPhoneDisplay = d.phone !== undefined ? (updatedPhoneNorm ? formatIndianPhoneDisplay(updatedPhoneNorm) : d.phone) : null;
+
+  await c.env.DB.prepare(
+    `UPDATE patients
+     SET full_name = COALESCE(?, full_name),
+         date_of_birth = COALESCE(?, date_of_birth),
+         gender = COALESCE(?, gender),
+         phone = COALESCE(?, phone),
+         phone_normalized = COALESCE(?, phone_normalized),
+         email = COALESCE(?, email),
+         address = COALESCE(?, address),
+         preferred_language = COALESCE(?, preferred_language),
+         emergency_contact_name = COALESCE(?, emergency_contact_name),
+         emergency_contact_phone = COALESCE(?, emergency_contact_phone),
+         allergies = COALESCE(?, allergies),
+         existing_conditions = COALESCE(?, existing_conditions),
+         medical_surgical_history = COALESCE(?, medical_surgical_history),
+         current_medicines = COALESCE(?, current_medicines),
+         family_history = COALESCE(?, family_history),
+         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+     WHERE id = ? AND clinic_id = ?`
+  )
+    .bind(
+      d.fullName ?? null,
+      d.dateOfBirth ?? null,
+      d.gender ?? null,
+      updatedPhoneDisplay,
+      updatedPhoneNorm,
+      d.email ?? null,
+      d.address ?? null,
+      d.preferredLanguage ?? null,
+      d.emergencyContactName ?? null,
+      d.emergencyContactPhone ?? null,
+      canEditClinical ? (d.allergies ?? null) : null,
+      canEditClinical ? (d.existingConditions ?? null) : null,
+      canEditClinical ? (d.medicalSurgicalHistory ?? null) : null,
+      canEditClinical ? (d.currentMedicines ?? null) : null,
+      canEditClinical ? (d.familyHistory ?? null) : null,
+      patientId,
+      clinicId
+    )
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    clinicId,
+    actorUserId: auth.user.id,
+    actorRole: auth.roleCode,
+    action: 'patient_updated',
+    entityType: 'patient',
+    entityId: patientId,
+  });
+
+  return c.json({ ok: true });
+});
+
+// Update patient consent status
+patientRoutes.put('/api/patients/:id/consents', async (c) => {
+  const ctx = await requireClinicPermission(c, PERMISSIONS.PATIENTS_MANAGE);
+  if (ctx instanceof Response) return ctx;
+  const { auth, clinicId } = ctx;
+  const patientId = c.req.param('id');
+
+  const body = await c.req.json().catch(() => null);
+  const schema = z.object({
+    consentType: z.enum([
+      'clinical_records',
+      'appointment_reminders',
+      'medicine_reminders',
+      'whatsapp_notifications',
+      'email_notifications',
+    ]),
+    granted: z.boolean(),
+    notes: z.string().max(200).optional().default(''),
+  });
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid consent payload.' }, 400);
+  }
+
+  const exists = await c.env.DB.prepare(`SELECT id FROM patients WHERE id = ? AND clinic_id = ?`)
+    .bind(patientId, clinicId)
+    .first();
+  if (!exists) return c.json({ error: 'Patient not found.' }, 404);
+
+  const nowIso = new Date().toISOString();
+  const existingConsent = await c.env.DB.prepare(
+    `SELECT id FROM patient_consents WHERE clinic_id = ? AND patient_id = ? AND consent_type = ?`
+  )
+    .bind(clinicId, patientId, parsed.data.consentType)
+    .first<{ id: string }>();
+
+  if (existingConsent) {
+    await c.env.DB.prepare(
+      `UPDATE patient_consents
+       SET granted = ?,
+           granted_at = CASE WHEN ? = 1 THEN ? ELSE granted_at END,
+           revoked_at = CASE WHEN ? = 0 THEN ? ELSE NULL END,
+           notes = ?,
+           updated_at = ?
+       WHERE id = ? AND clinic_id = ?`
+    )
+      .bind(
+        parsed.data.granted ? 1 : 0,
+        parsed.data.granted ? 1 : 0,
+        nowIso,
+        parsed.data.granted ? 1 : 0,
+        nowIso,
+        parsed.data.notes,
+        nowIso,
+        existingConsent.id,
+        clinicId
+      )
+      .run();
+  } else {
+    await c.env.DB.prepare(
+      `INSERT INTO patient_consents (id, clinic_id, patient_id, consent_type, granted, granted_at, revoked_at, source, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'clinic_desk', ?)`
+    )
+      .bind(
+        generateId('con'),
+        clinicId,
+        patientId,
+        parsed.data.consentType,
+        parsed.data.granted ? 1 : 0,
+        parsed.data.granted ? nowIso : null,
+        parsed.data.granted ? null : nowIso,
+        parsed.data.notes
+      )
+      .run();
+  }
+
+  await writeAuditLog(c.env.DB, {
+    clinicId,
+    actorUserId: auth.user.id,
+    actorRole: auth.roleCode,
+    action: 'patient_consent_updated',
+    entityType: 'patient_consent',
+    entityId: patientId,
+    metadata: { consentType: parsed.data.consentType, granted: parsed.data.granted },
+  });
+
+  return c.json({ ok: true });
+});
+
+// Add validated document metadata (never stores large binary blobs in D1)
+patientRoutes.post('/api/patients/:id/documents', async (c) => {
+  const ctx = await requireClinicPermission(c, PERMISSIONS.PATIENTS_MANAGE);
+  if (ctx instanceof Response) return ctx;
+  const { auth, clinicId } = ctx;
+  const patientId = c.req.param('id');
+
+  const body = await c.req.json().catch(() => null);
+  const schema = z.object({
+    title: z.string().min(2).max(160),
+    documentType: z.enum(['lab_report', 'prescription_copy', 'consent_form', 'referral', 'other']),
+    mimeType: z.enum(['application/pdf', 'image/jpeg', 'image/png']),
+    sizeBytes: z.number().int().min(1).max(5 * 1024 * 1024),
+    notes: z.string().max(300).optional().default(''),
+  });
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid document metadata. Allowed: PDF, JPEG, PNG up to 5 MB.' }, 400);
+  }
+
+  const pat = await c.env.DB.prepare(`SELECT id FROM patients WHERE id = ? AND clinic_id = ?`)
+    .bind(patientId, clinicId)
+    .first();
+  if (!pat) return c.json({ error: 'Patient not found.' }, 404);
+
+  const id = generateId('docf');
+  await c.env.DB.prepare(
+    `INSERT INTO clinic_documents (id, clinic_id, patient_id, title, document_type, mime_type, size_bytes, storage_mode, notes, uploaded_by_user_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'metadata_only', ?, ?)`
+  )
+    .bind(
+      id,
+      clinicId,
+      patientId,
+      parsed.data.title,
+      parsed.data.documentType,
+      parsed.data.mimeType,
+      parsed.data.sizeBytes,
+      parsed.data.notes,
+      auth.user.id
+    )
+    .run();
+
+  await writeAuditLog(c.env.DB, {
+    clinicId,
+    actorUserId: auth.user.id,
+    actorRole: auth.roleCode,
+    action: 'patient_document_logged',
+    entityType: 'clinic_document',
+    entityId: id,
+  });
+
+  return c.json({ id }, 201);
+});
+
+export default patientRoutes;
