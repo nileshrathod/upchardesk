@@ -26,7 +26,7 @@
     "crons": ["*/15 * * * *"]
   },
   "vars": {
-    "APP_ENV": "development",
+    "APP_ENV": "production",
     "WHATSAPP_API_VERSION": "v21.0",
     "PAYMENT_PROVIDER": "manual"
   },

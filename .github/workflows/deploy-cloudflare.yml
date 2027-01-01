@@ -23,9 +23,12 @@ jobs:
       - name: Validate Cloudflare Worker Bundle (Dry Run)
         run: npx wrangler deploy --env production --dry-run
 
+  # Optional manual deploy via GitHub Actions (only runs when triggered manually via "Run workflow").
+  # Recommended: deploy directly from Cloudflare Dashboard (Workers & Pages -> Connect to Git)
+  # so all secrets remain exclusively inside Cloudflare and no tokens are stored in GitHub.
   deploy:
     needs: verify
-    if: (github.ref == 'refs/heads/main' && github.event_name == 'push') || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     environment: production
     env:
@@ -37,11 +40,11 @@ jobs:
         run: |
           missing=0
           if [ -z "${CLOUDFLARE_API_TOKEN}" ]; then
-            echo "::error::Missing secret CLOUDFLARE_API_TOKEN. Add it under GitHub Repo Settings -> Secrets and variables -> Actions -> Repository secrets (or the 'production' Environment)."
+            echo "::error::Missing secret CLOUDFLARE_API_TOKEN. Add it under GitHub Repo Settings -> Secrets and variables -> Actions, or deploy directly via Cloudflare Dashboard (Workers Builds)."
             missing=1
           fi
           if [ -z "${CLOUDFLARE_ACCOUNT_ID}" ]; then
-            echo "::error::Missing secret CLOUDFLARE_ACCOUNT_ID. Add it under GitHub Repo Settings -> Secrets and variables -> Actions -> Repository secrets (or the 'production' Environment)."
+            echo "::error::Missing secret CLOUDFLARE_ACCOUNT_ID. Add it under GitHub Repo Settings -> Secrets and variables -> Actions, or deploy directly via Cloudflare Dashboard (Workers Builds)."
             missing=1
           fi
           if [ "$missing" -ne 0 ]; then

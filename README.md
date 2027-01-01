@@ -103,15 +103,18 @@ npm run cf:deploy
 
 ---
 
-## Automated Deployment via GitHub Actions
+## Recommended: Deploy Directly from Cloudflare Dashboard (Zero Secrets in GitHub)
 
-`.github/workflows/deploy-cloudflare.yml` runs on every PR and push to `main`:
-1. **`verify` job**: Installs locked dependencies (`bun install --frozen-lockfile`), runs `npm run lint`, `npm test`, `npm run build`, and `npx wrangler deploy --env production --dry-run`.
-2. **`deploy` job** (pushes to `main` only): Applies pending migrations to `upchardesk-db` and deploys the Worker & static assets.
+If your GitHub repository is public and you want to keep **all** secrets inside Cloudflare only:
 
-Add these two repository secrets in **GitHub → Settings → Secrets and variables → Actions**:
-- `CLOUDFLARE_API_TOKEN` (Workers Scripts: Edit, D1: Edit, Account Settings: Read)
-- `CLOUDFLARE_ACCOUNT_ID`
+1. Open **Cloudflare Dashboard → Workers & Pages → Create → Workers → Import a repository (Connect to Git)** and select your GitHub repository.
+2. Configure the build settings:
+   - **Project / Worker name**: `upchardesk`
+   - **Production branch**: `main`
+   - **Build command**: `npm run build`
+   - **Deploy command**: `npx wrangler d1 migrations apply upchardesk-db --remote -y && npx wrangler deploy`
+3. After the first deploy, open **Workers & Pages → `upchardesk` → Settings → Variables and Secrets** and add your encrypted runtime secrets directly in Cloudflare (`SESSION_SECRET`, and optionally `APP_URL` / WhatsApp secrets when ready).
+4. GitHub Actions (`.github/workflows/deploy-cloudflare.yml`) automatically runs lint, all tests, production build, and Wrangler dry-run on every push/PR without needing any Cloudflare tokens in GitHub.
 
 ---
 
